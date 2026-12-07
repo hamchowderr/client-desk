@@ -327,7 +327,7 @@ export const adminOps = [
   }),
   op({
     id: 'pause_month',
-    description: 'Pause a client for a month. Must be asked before that month’s charge; at most three months in a row. Queue is kept.',
+    description: 'Pause a client for a month: the desk records it and Stripe skips that month’s charge. Must be asked before that charge; at most three months in a row. Queue is kept.',
     audience: 'admin',
     input: z.object({ client: clientRef, month }),
     run: (db, p, i) => pauseMonth(db, p, i.client, i.month),
@@ -335,7 +335,7 @@ export const adminOps = [
   }),
   op({
     id: 'unpause_month',
-    description: 'Remove a pause for a month that has not started yet.',
+    description: 'Remove a pause for a month that has not started yet; Stripe charges that month again.',
     audience: 'admin',
     input: z.object({ client: clientRef, month }),
     run: (db, p, i) => unpauseMonth(db, p, i.client, i.month),
@@ -700,7 +700,7 @@ export const clientOps = [
   }),
   op({
     id: 'request_pause',
-    description: 'Pause this client for a month. Only the retainer owner should ask; must be before that month’s charge, max three months in a row.',
+    description: 'Pause this client for a month; that month is not charged. Only the retainer owner should ask; must be before that month’s charge, max three months in a row.',
     audience: 'client',
     input: z.object({ month }),
     run: (db, p, i) => pauseMonth(db, clientOnly(p), clientOnly(p).clientId, i.month),

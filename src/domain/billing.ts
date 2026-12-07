@@ -3,11 +3,11 @@ import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm'
 import type { Db, DbOrTx } from '../db/client'
 import { billingEvents, clients, contacts, retainers, type Retainer } from '../db/schema'
 import { DeskError } from './errors'
+import { STRIPE_REF } from '../billing/stripe'
 import { type Principal, requireAdmin } from './principal'
-import { describeRetainer, requireOpenRetainer } from './retainers'
+import { describeRetainer, requireOpenRetainer, settleSkippedCharges, syncStripePause } from './retainers'
 import { chargeDateFor, monthKey, shiftMonth } from './time'
 
-const STRIPE_REF = /^(cus|sub)_[A-Za-z0-9]+$/
 
 /** How long before the next charge date a payment still counts as that charge. */
 export const EARLY_PAYMENT_DAYS = 10
@@ -111,11 +111,13 @@ async function applyInTx(db: DbOrTx, event: StripeEvent): Promise<StripeOutcome>
   const inv = event.data.object as StripeInvoice
   const paidAt = new Date(((inv.status_transitions?.paid_at ?? event.created) as number) * 1000)
   const base = { invoiceId: inv.id, amountCents: inv.amount_paid ?? null, currency: inv.currency ?? null, paidAt }
-  const r = await retainerForInvoice(db, inv)
-  if (!r) {
+  const matched = await retainerForInvoice(db, inv)
+  if (!matched) {
     await record({ ...base, outcome: 'unmatched' })
     return { outcome: 'unmatched', retainerId: null }
   }
+  // Charges skipped by a pause never send an invoice; step past them first.
+  const r = await settleSkippedCharges(db, matched, paidAt)
 
   const windowOpens = new Date(r.currentPeriodEnd.getTime() - EARLY_PAYMENT_DAYS * 86_400_000)
   if (paidAt < windowOpens) {
@@ -124,6 +126,8 @@ async function applyInTx(db: DbOrTx, event: StripeEvent): Promise<StripeOutcome>
   }
   const next = nextChargeAfter(r.currentPeriodEnd)
   await db.update(retainers).set({ currentPeriodEnd: next }).where(eq(retainers.id, r.id))
+  // If the month this payment moves onto is paused, Stripe has to stop before that charge.
+  await syncStripePause(db, { ...r, currentPeriodEnd: next, billingRef: STRIPE_REF.test(r.billingRef ?? '') ? r.billingRef : (inv.customer ?? null) }, { strict: false })
   await record({ ...base, retainerId: r.id, outcome: `next charge ${next.toISOString().slice(0, 10)}` })
   return { outcome: 'advanced', retainerId: r.id, nextChargeAt: next }
 }
@@ -154,11 +158,12 @@ export async function billingHistory(db: DbOrTx, p: Principal, clientRef: string
     .from(billingEvents)
     .where(eq(billingEvents.retainerId, r.id))
     .orderBy(desc(billingEvents.createdAt))
+  const retainer = await describeRetainer(db, r, now)
   return {
     client: { code: client!.code, name: client!.name },
-    retainer: await describeRetainer(db, r, now),
+    retainer,
     ...(admin ? { billingRef: r.billingRef } : {}),
-    nextChargeAt: r.status === 'cancelling' ? null : r.currentPeriodEnd,
+    nextChargeAt: retainer.nextChargeAt,
     payments: rows
       .filter((e) => admin || CLIENT_OUTCOMES(e.outcome))
       .map((e) => ({

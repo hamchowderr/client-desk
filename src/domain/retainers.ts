@@ -1,9 +1,10 @@
 import { and, asc, eq, ne } from 'drizzle-orm'
 import type { DbOrTx } from '../db/client'
 import { clients, pauses, retainers, type Retainer } from '../db/schema'
+import { type PauseGateway, isStripeRef, pausesFromEnv } from '../billing/stripe'
 import { DeskError, notFound, ruleBroken } from './errors'
 import { type Principal, assertCanSeeClient, requireAdmin } from './principal'
-import { billingMonthAt, chargeDateFor, parseMonth, shiftMonth } from './time'
+import { billingMonthAt, chargeDateFor, monthKey, parseMonth, shiftMonth } from './time'
 
 /** Pause by the month, up to three months in a row. */
 export const MAX_CONSECUTIVE_PAUSED_MONTHS = 3
@@ -14,7 +15,8 @@ export async function loadOpenRetainer(db: DbOrTx, clientId: string, now = new D
     .from(retainers)
     .where(and(eq(retainers.clientId, clientId), ne(retainers.status, 'ended')))
   if (!row) return null
-  return settleCancellation(db, row, now)
+  const open = await settleCancellation(db, row, now)
+  return open && settleSkippedCharges(db, open, now)
 }
 
 /** A cancellation takes effect at the end of the paid month; settle it lazily on read. */
@@ -44,6 +46,83 @@ export async function requireOpenRetainer(db: DbOrTx, p: Principal, clientRef: s
   return r
 }
 
+/**
+ * A paused month's charge never happens, so no invoice moves the next charge
+ * on. Step currentPeriodEnd past paused charges that are already behind `now`.
+ */
+export async function settleSkippedCharges(db: DbOrTx, r: Retainer, now = new Date()): Promise<Retainer> {
+  if (r.currentPeriodEnd > now) return r
+  const paused = new Set((await listPauses(db, r.id)).map((x) => x.month))
+  let next = r.currentPeriodEnd
+  while (next <= now && paused.has(monthKey(next))) next = chargeDateFor(shiftMonth(monthKey(next), 1), next)
+  if (next.getTime() === r.currentPeriodEnd.getTime()) return r
+  await db.update(retainers).set({ currentPeriodEnd: next }).where(eq(retainers.id, r.id))
+  return { ...r, currentPeriodEnd: next }
+}
+
+/** The first charge on or after the scheduled one that isn't paused. */
+function nextBilledCharge(r: Retainer, paused: Set<string>): Date {
+  let next = r.currentPeriodEnd
+  while (paused.has(monthKey(next))) next = chargeDateFor(shiftMonth(monthKey(next), 1), next)
+  return next
+}
+
+/** Stripe resumes collecting this long before the first charge after a paused run, so that charge goes through. */
+export const RESUME_LEAD_MS = 24 * 60 * 60 * 1000
+
+/**
+ * When Stripe should stop voiding invoices: a day before the first charge after
+ * the paused run that starts at the next scheduled charge. Null when that
+ * charge isn't paused (a later pause is set once the charge before it is paid).
+ */
+export function stripeResumeAt(r: Retainer, paused: Set<string>): Date | null {
+  if (!paused.has(monthKey(r.currentPeriodEnd))) return null
+  return new Date(nextBilledCharge(r, paused).getTime() - RESUME_LEAD_MS)
+}
+
+export type StripePauseState =
+  | { stripe: 'paused'; until: Date }
+  | { stripe: 'collecting' }
+  | { stripe: 'not_linked' }
+
+const PAUSE_FAILED = "Billing couldn't be paused just now, so nothing was changed. Try again, or ask Chowderr."
+
+/**
+ * Make the retainer's Stripe subscription match the desk's pauses. Strict
+ * (pause and unpause) refuses when the charge can't be stopped, so the caller's
+ * transaction rolls back; lenient (the payment webhook) skips instead.
+ */
+export async function syncStripePause(
+  db: DbOrTx,
+  r: Retainer,
+  opts: { strict: boolean; gateway?: PauseGateway | null },
+): Promise<StripePauseState> {
+  if (!isStripeRef(r.billingRef)) return { stripe: 'not_linked' }
+  const paused = new Set((await listPauses(db, r.id)).map((x) => x.month))
+  if (!opts.strict && paused.size === 0) return { stripe: 'collecting' }
+  const gateway = opts.gateway === undefined ? pausesFromEnv() : opts.gateway
+  if (!gateway) {
+    if (opts.strict) throw ruleBroken("Stripe isn't connected to the desk yet, so a pause can't stop the charge. Ask Chowderr.")
+    return { stripe: 'not_linked' }
+  }
+  const want = stripeResumeAt(r, paused)
+  try {
+    const sub = await gateway.findSubscription(r.billingRef)
+    if (!sub) {
+      if (opts.strict) throw ruleBroken('This retainer has no live Stripe subscription to pause. Ask Chowderr.')
+      return { stripe: 'not_linked' }
+    }
+    const same = want && sub.pausedUntil ? Math.abs(want.getTime() - sub.pausedUntil.getTime()) < 60_000 : want === sub.pausedUntil
+    if (!same) await gateway.setPause(sub.id, want)
+  } catch (e) {
+    if (e instanceof DeskError) throw e
+    console.error('stripe pause sync failed', r.id, e)
+    if (opts.strict) throw new DeskError('conflict', PAUSE_FAILED)
+    throw e
+  }
+  return want ? { stripe: 'paused', until: want } : { stripe: 'collecting' }
+}
+
 export async function listPauses(db: DbOrTx, retainerId: string) {
   return db.select().from(pauses).where(eq(pauses.retainerId, retainerId)).orderBy(asc(pauses.month))
 }
@@ -57,6 +136,7 @@ export async function describeRetainer(db: DbOrTx, r: Retainer, now = new Date()
   const months = (await listPauses(db, r.id)).map((x) => x.month)
   const upcoming = months.filter((m) => chargeDateFor(m, r.currentPeriodEnd) > now)
   const pausedNow = isPausedAt(r, months, now)
+  const nextBilled = nextBilledCharge(r, new Set(months))
   return {
     id: r.id,
     status: pausedNow && r.status === 'active' ? ('paused' as const) : r.status,
@@ -65,7 +145,7 @@ export async function describeRetainer(db: DbOrTx, r: Retainer, now = new Date()
     libraryAccess: r.libraryAccess,
     startedAt: r.startedAt,
     kickoffDone: r.kickoffAt !== null,
-    nextChargeAt: r.status === 'cancelling' ? null : r.currentPeriodEnd,
+    nextChargeAt: r.status === 'cancelling' ? null : nextBilled,
     endsAt: r.cancelAt,
     pausedMonths: upcoming,
   }
@@ -184,8 +264,12 @@ export async function pauseMonth(
   if (run > MAX_CONSECUTIVE_PAUSED_MONTHS) {
     throw ruleBroken(`That would be ${run} months paused in a row; the limit is ${MAX_CONSECUTIVE_PAUSED_MONTHS}`)
   }
-  await db.insert(pauses).values({ retainerId: r.id, month, requestedAt: now })
-  return { retainerId: r.id, month, alreadyPaused: false, skipsChargeOn: charge }
+  // Saved only if Stripe takes the pause too: a pause that doesn't stop the charge is worse than none.
+  return db.transaction(async (tx) => {
+    await tx.insert(pauses).values({ retainerId: r.id, month, requestedAt: now })
+    const billing = await syncStripePause(tx, r, { strict: true })
+    return { retainerId: r.id, month, alreadyPaused: false, skipsChargeOn: charge, billing }
+  })
 }
 
 /** How many months ahead the pause calendar shows. */
@@ -230,8 +314,11 @@ export async function unpauseMonth(db: DbOrTx, p: Principal, clientRef: string, 
   if (chargeDateFor(month, r.currentPeriodEnd) <= now) {
     throw ruleBroken('That month has already started')
   }
-  await db.delete(pauses).where(and(eq(pauses.retainerId, r.id), eq(pauses.month, month)))
-  return { retainerId: r.id, month }
+  return db.transaction(async (tx) => {
+    await tx.delete(pauses).where(and(eq(pauses.retainerId, r.id), eq(pauses.month, month)))
+    const billing = await syncStripePause(tx, r, { strict: true })
+    return { retainerId: r.id, month, billing }
+  })
 }
 
 /** "A cancellation takes effect at the end of the month you've paid for." */
