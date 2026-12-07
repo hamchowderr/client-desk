@@ -52,7 +52,12 @@ export type StripeOutcome = {
   outcome: 'duplicate' | 'ignored' | 'unmatched' | 'recorded' | 'advanced'
   retainerId: string | null
   nextChargeAt?: Date
+  /** Stripe couldn't be brought in line with a pause; the webhook answers 503 so Stripe sends the event again. */
+  stripePending?: boolean
 }
+
+/** Ends a payment's outcome while its Stripe pause still has to be set; cleared when a redelivery sets it. */
+export const STRIPE_PENDING = '; Stripe pause not updated'
 
 /**
  * The open retainer a Stripe invoice belongs to: by billing ref (customer or
@@ -97,7 +102,18 @@ export async function applyStripeEvent(db: Db, event: StripeEvent) {
 
 async function applyInTx(db: DbOrTx, event: StripeEvent, dolt: boolean): Promise<StripeOutcome> {
   const [seen] = await db.select().from(billingEvents).where(eq(billingEvents.id, event.id))
-  if (seen) return { outcome: 'duplicate', retainerId: seen.retainerId ?? null }
+  if (seen) {
+    if (!seen.retainerId || !seen.outcome.endsWith(STRIPE_PENDING)) return { outcome: 'duplicate', retainerId: seen.retainerId ?? null }
+    // The payment is already recorded; this redelivery only retries the Stripe pause.
+    const r = await lockRetainer(db, seen.retainerId, dolt)
+    const billing = await syncStripePause(db, r, { kind: 'payment' })
+    if (billing.stripe === 'error') return { outcome: 'duplicate', retainerId: r.id, stripePending: true }
+    await db
+      .update(billingEvents)
+      .set({ outcome: seen.outcome.slice(0, -STRIPE_PENDING.length) })
+      .where(eq(billingEvents.id, seen.id))
+    return { outcome: 'duplicate', retainerId: r.id }
+  }
 
   const record = (fields: Partial<typeof billingEvents.$inferInsert> & { outcome: string }) =>
     db
@@ -124,18 +140,27 @@ async function applyInTx(db: DbOrTx, event: StripeEvent, dolt: boolean): Promise
   const r = await settleSkippedCharges(db, locked, paidAt)
 
   const windowOpens = new Date(r.currentPeriodEnd.getTime() - EARLY_PAYMENT_DAYS * 86_400_000)
+  let current = r
+  let result: StripeOutcome
+  let outcome: string
   if (paidAt < windowOpens) {
-    await record({ ...base, retainerId: r.id, outcome: 'recorded' })
-    return { outcome: 'recorded', retainerId: r.id }
+    outcome = 'recorded'
+    result = { outcome: 'recorded', retainerId: r.id }
+  } else {
+    const next = nextChargeAfter(r.currentPeriodEnd)
+    await db.update(retainers).set({ currentPeriodEnd: next }).where(eq(retainers.id, r.id))
+    current = { ...r, currentPeriodEnd: next }
+    outcome = `next charge ${next.toISOString().slice(0, 10)}`
+    result = { outcome: 'advanced', retainerId: r.id, nextChargeAt: next }
   }
-  const next = nextChargeAfter(r.currentPeriodEnd)
-  await db.update(retainers).set({ currentPeriodEnd: next }).where(eq(retainers.id, r.id))
-  // If the month this payment moves onto is paused, Stripe has to stop before that charge.
-  // A Stripe failure doesn't block recording the payment; the outcome says so.
-  const billing = await syncStripePause(db, { ...r, currentPeriodEnd: next }, { kind: 'payment', subscription: inv.subscription })
-  const note = billing.stripe === 'error' ? '; Stripe pause not updated' : ''
-  await record({ ...base, retainerId: r.id, outcome: `next charge ${next.toISOString().slice(0, 10)}${note}` })
-  return { outcome: 'advanced', retainerId: r.id, nextChargeAt: next }
+  // After any payment, Stripe has to stop before the next paused charge. Stripe's own
+  // calendar decides, so this is safe on every payment, including a renewal the desk had
+  // already counted. A Stripe failure doesn't block recording the payment: it's marked
+  // pending and Stripe's redelivery retries it.
+  const billing = await syncStripePause(db, current, { kind: 'payment' })
+  const pending = billing.stripe === 'error'
+  await record({ ...base, retainerId: r.id, outcome: pending ? outcome + STRIPE_PENDING : outcome })
+  return pending ? { ...result, stripePending: true } : result
 }
 
 /** Point a retainer at its billing record: a Stripe customer (cus_) or subscription (sub_) id. */
@@ -150,7 +175,7 @@ export async function linkBilling(db: DbOrTx, p: Principal, clientRef: string, r
 }
 
 /** What the client sees of a payment: only ones matched to their retainer. */
-const CLIENT_OUTCOMES = (outcome: string) => outcome === 'recorded' || outcome.startsWith('next charge')
+const CLIENT_OUTCOMES = (outcome: string) => outcome.startsWith('recorded') || outcome.startsWith('next charge')
 
 /**
  * A retainer's billing: the plan, next charge, paused months and payments the

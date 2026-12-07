@@ -21,10 +21,10 @@ export type StripeSubscriptionPause = { id: string; pausedUntil: Date | null; ne
 export interface PauseGateway {
   /**
    * The subscription behind a customer (cus_) or subscription (sub_) id, or
-   * null when there is no live one. `prefer` picks one of a customer's
-   * subscriptions (the one an invoice belongs to).
+   * null when there is no live one. A customer with several live
+   * subscriptions is refused: which one is the retainer can't be guessed.
    */
-  findSubscription(ref: string, prefer?: string | null): Promise<StripeSubscriptionPause | null>
+  findSubscription(ref: string): Promise<StripeSubscriptionPause | null>
   /** Void invoices until `resumesAt`; null lifts the pause. */
   setPause(subscriptionId: string, resumesAt: Date | null): Promise<void>
 }
@@ -75,10 +75,9 @@ export class StripePauses implements PauseGateway {
     }
   }
 
-  async findSubscription(ref: string, prefer?: string | null) {
-    const id = ref.startsWith('sub_') ? ref : prefer?.startsWith('sub_') ? prefer : null
-    if (id) {
-      const s = await this.call<StripeSub>('GET', `/subscriptions/${encodeURIComponent(id)}`)
+  async findSubscription(ref: string) {
+    if (ref.startsWith('sub_')) {
+      const s = await this.call<StripeSub>('GET', `/subscriptions/${encodeURIComponent(ref)}`)
       return LIVE.has(s.status) ? StripePauses.toPause(s) : null
     }
     const list = await this.call<{ data: StripeSub[] }>(

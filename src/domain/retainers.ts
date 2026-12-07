@@ -95,7 +95,7 @@ export type StripePauseState =
 export type SyncReason =
   | { kind: 'pause'; month: string }
   | { kind: 'unpause' }
-  | { kind: 'payment'; subscription?: string | null }
+  | { kind: 'payment' }
   | { kind: 'link' }
 
 const PAUSE_FAILED = "Billing couldn't be changed just now, so nothing was changed. Try again, or ask Chowderr."
@@ -122,10 +122,11 @@ export async function syncStripePause(
   if (passive && ![...paused].some((m) => m >= from)) return { stripe: 'collecting' }
   if (!gateway) {
     if (reason.kind === 'pause') throw ruleBroken("Stripe isn't connected to the desk yet, so a pause can't stop the charge. Ask Chowderr.")
+    if (reason.kind === 'unpause') throw ruleBroken("Stripe isn't connected to the desk yet, so the pause can't be lifted in Stripe. Ask Chowderr.")
     return { stripe: 'not_linked' }
   }
   try {
-    const sub = await gateway.findSubscription(r.billingRef, reason.kind === 'payment' ? reason.subscription : null)
+    const sub = await gateway.findSubscription(r.billingRef)
     if (!sub) {
       if (reason.kind === 'pause') throw ruleBroken('This retainer has no live Stripe subscription to pause. Ask Chowderr.')
       return { stripe: 'not_linked' }
