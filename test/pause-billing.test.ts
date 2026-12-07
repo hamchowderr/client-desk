@@ -1,21 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type PauseGateway, StripePauses, setPauseGateway } from '../src/billing/stripe'
 import type { Db } from '../src/db/client'
-import { pauses, retainers } from '../src/db/schema'
+import { billingEvents, pauses, retainers } from '../src/db/schema'
 import { applyStripeEvent, billingHistory, linkBilling, type StripeEvent } from '../src/domain/billing'
 import { DeskError } from '../src/domain/errors'
 import { OWNER } from '../src/domain/principal'
-import { pauseMonth, requireOpenRetainer, unpauseMonth } from '../src/domain/retainers'
+import { pauseMonth, requireOpenRetainer, stripeResumeAt, unpauseMonth } from '../src/domain/retainers'
 import { seedClient, testDb } from './helpers'
 
-/** A Stripe subscription in memory; records every pause change the desk sends. */
+/**
+ * A Stripe subscription in memory, renewing on the 15th at 12:00 UTC like
+ * seedClient's retainer. Records every pause change the desk sends.
+ */
 class FakeStripe implements PauseGateway {
   pausedUntil: Date | null = null
+  nextChargeAt = new Date('2026-11-15T12:00:00Z')
+  anchor = new Date('2026-10-15T12:00:00Z')
   sent: (string | null)[] = []
+  asked: (string | null | undefined)[] = []
   fail = false
   live = true
-  async findSubscription() {
-    return this.live ? { id: 'sub_EA1', pausedUntil: this.pausedUntil } : null
+  async findSubscription(_ref: string, prefer?: string | null) {
+    this.asked.push(prefer)
+    if (this.fail) throw new Error('Stripe GET /subscriptions/sub_EA1 answered 500')
+    return this.live ? { id: 'sub_EA1', pausedUntil: this.pausedUntil, nextChargeAt: this.nextChargeAt, anchor: this.anchor } : null
   }
   async setPause(_id: string, resumesAt: Date | null) {
     if (this.fail) throw new Error('Stripe POST /subscriptions/sub_EA1 answered 500')
@@ -34,7 +42,6 @@ function paid(id: string, paidAt: string): StripeEvent {
   }
 }
 
-// seedClient charges on the 15th at 12:00 UTC; the next charge is 2026-11-15.
 const before = new Date('2026-11-01T00:00:00Z')
 const pausedMonths = async (db: Db) => (await db.select().from(pauses)).map((p) => p.month).sort()
 const nextCharge = async (db: Db) => (await db.select().from(retainers))[0]!.currentPeriodEnd.toISOString()
@@ -44,10 +51,10 @@ describe('a pause stops the Stripe charge', () => {
   let stripe: FakeStripe
   beforeEach(async () => {
     db = await testDb()
-    await seedClient(db)
-    await linkBilling(db, OWNER, 'EA', 'sub_EA1')
+    await seedClient(db) // next charge 2026-11-15
     stripe = new FakeStripe()
     setPauseGateway(stripe)
+    await linkBilling(db, OWNER, 'EA', 'sub_EA1')
   })
   afterEach(() => setPauseGateway(undefined))
 
@@ -63,12 +70,22 @@ describe('a pause stops the Stripe charge', () => {
     expect(stripe.sent.at(-1)).toBe('2027-01-14T12:00:00.000Z')
   })
 
+  it('unpausing the middle of a run brings the resume date forward', async () => {
+    await pauseMonth(db, OWNER, 'EA', '2026-11', before)
+    await pauseMonth(db, OWNER, 'EA', '2026-12', before)
+    await pauseMonth(db, OWNER, 'EA', '2027-01', before)
+    await unpauseMonth(db, OWNER, 'EA', '2026-12', before)
+    expect(stripe.sent.at(-1)).toBe('2026-12-14T12:00:00.000Z')
+  })
+
   it('a later month waits until the charge before it is paid, then pauses Stripe', async () => {
     await pauseMonth(db, OWNER, 'EA', '2026-12', before)
     expect(stripe.sent).toEqual([])
+    stripe.nextChargeAt = new Date('2026-12-15T12:00:00Z') // Stripe renewed in November
     await applyStripeEvent(db, paid('evt_nov', '2026-11-15T12:05:00Z'))
     expect(await nextCharge(db)).toBe('2026-12-15T12:00:00.000Z')
     expect(stripe.sent).toEqual(['2027-01-14T12:00:00.000Z'])
+    expect(stripe.asked.at(-1)).toBe('sub_EA1')
   })
 
   it('unpausing lifts the Stripe pause so the charge goes through', async () => {
@@ -87,6 +104,13 @@ describe('a pause stops the Stripe charge', () => {
     expect(await pausedMonths(db)).toEqual([])
   })
 
+  it('if Stripe refuses an unpause, the pause stays', async () => {
+    await pauseMonth(db, OWNER, 'EA', '2026-11', before)
+    stripe.fail = true
+    await expect(unpauseMonth(db, OWNER, 'EA', '2026-11', before)).rejects.toThrow(/nothing was changed/)
+    expect(await pausedMonths(db)).toEqual(['2026-11'])
+  })
+
   it('without Stripe connected, a Stripe-billed retainer is not paused', async () => {
     setPauseGateway(null)
     await expect(pauseMonth(db, OWNER, 'EA', '2026-11', before)).rejects.toThrow(/Stripe isn't connected/)
@@ -97,6 +121,36 @@ describe('a pause stops the Stripe charge', () => {
     stripe.live = false
     await expect(pauseMonth(db, OWNER, 'EA', '2026-11', before)).rejects.toThrow(/no live Stripe subscription/)
     expect(await pausedMonths(db)).toEqual([])
+  })
+
+  it('a month Stripe has already charged cannot be paused', async () => {
+    stripe.nextChargeAt = new Date('2026-12-15T12:00:00Z') // Stripe's November renewal already ran
+    await expect(pauseMonth(db, OWNER, 'EA', '2026-11', before)).rejects.toThrow(/already been charged/)
+    expect(await pausedMonths(db)).toEqual([])
+  })
+
+  it('a Stripe failure while recording a payment still records it and says so', async () => {
+    await pauseMonth(db, OWNER, 'EA', '2026-12', before)
+    stripe.fail = true
+    const res = await applyStripeEvent(db, paid('evt_nov', '2026-11-15T12:05:00Z'))
+    expect(res.outcome).toBe('advanced')
+    expect(await nextCharge(db)).toBe('2026-12-15T12:00:00.000Z')
+    const [event] = await db.select().from(billingEvents)
+    expect(event!.outcome).toBe('next charge 2026-12-15; Stripe pause not updated')
+  })
+
+  it('a payment with no paused month ahead never calls Stripe', async () => {
+    stripe.fail = true
+    const res = await applyStripeEvent(db, paid('evt_nov', '2026-11-15T12:05:00Z'))
+    expect(res.outcome).toBe('advanced')
+    expect(stripe.asked).toEqual([])
+  })
+
+  it('a one-off invoice paid before the charge does not pause the real charge', async () => {
+    await pauseMonth(db, OWNER, 'EA', '2026-12', before)
+    // Paid inside the early window, so the desk moves its date on; Stripe's renewal is still Nov 15.
+    await applyStripeEvent(db, paid('evt_extra', '2026-11-08T12:00:00Z'))
+    expect(stripe.sent).toEqual([])
   })
 
   it('skipped charges move the next charge on, and the first payment after the run lands right', async () => {
@@ -111,15 +165,52 @@ describe('a pause stops the Stripe charge', () => {
   })
 })
 
-describe('a retainer not billed through Stripe', () => {
+describe("Stripe's calendar decides, not the desk's copy of it", () => {
+  afterEach(() => setPauseGateway(undefined))
+
+  it('a renewal on the 31st keeps its pause when the desk date has drifted to the 28th', async () => {
+    const db = await testDb()
+    await seedClient(db, { nextChargeAt: new Date('2027-03-28T12:00:00Z') })
+    const stripe = new FakeStripe()
+    stripe.nextChargeAt = new Date('2027-03-31T12:00:00Z')
+    stripe.anchor = new Date('2027-01-31T12:00:00Z')
+    setPauseGateway(stripe)
+    await linkBilling(db, OWNER, 'EA', 'sub_EA1')
+    await pauseMonth(db, OWNER, 'EA', '2027-03', new Date('2027-03-01T00:00:00Z'))
+    expect(stripe.sent).toEqual(['2027-04-29T12:00:00.000Z'])
+    // After the desk's Mar 28 date but before Stripe's Mar 31 renewal.
+    await pauseMonth(db, OWNER, 'EA', '2027-06', new Date('2027-03-29T00:00:00Z'))
+    expect(stripe.sent).toEqual(['2027-04-29T12:00:00.000Z'])
+  })
+
+  it('stripeResumeAt clamps to short months like Stripe does', () => {
+    const sub = { nextChargeAt: new Date('2027-01-31T12:00:00Z'), anchor: new Date('2027-01-31T12:00:00Z') }
+    expect(stripeResumeAt(sub, new Set(['2027-01']))?.toISOString()).toBe('2027-02-27T12:00:00.000Z')
+    expect(stripeResumeAt(sub, new Set(['2027-02']))).toBeNull()
+  })
+})
+
+describe('a retainer not linked to Stripe', () => {
+  afterEach(() => setPauseGateway(undefined))
+
   it('records the pause and says Stripe is not linked', async () => {
     const db = await testDb()
     await seedClient(db)
     setPauseGateway(new FakeStripe())
     const res = await pauseMonth(db, OWNER, 'EA', '2026-11', before)
-    setPauseGateway(undefined)
     expect(res).toMatchObject({ billing: { stripe: 'not_linked' } })
     expect(await pausedMonths(db)).toEqual(['2026-11'])
+  })
+
+  it('linking it to Stripe afterwards applies the pause', async () => {
+    const db = await testDb()
+    await seedClient(db)
+    const stripe = new FakeStripe()
+    setPauseGateway(stripe)
+    await pauseMonth(db, OWNER, 'EA', '2026-11', before)
+    const res = await linkBilling(db, OWNER, 'EA', 'sub_EA1')
+    expect(stripe.sent).toEqual(['2026-12-14T12:00:00.000Z'])
+    expect(res.billing).toEqual({ stripe: 'paused', until: new Date('2026-12-14T12:00:00Z') })
   })
 })
 
@@ -131,6 +222,13 @@ describe('StripePauses', () => {
       calls.push({ url, method: init.method!, body: init.body as string | undefined })
       return responses.shift()!
     }) as unknown as typeof fetch
+  const sub = (id: string, status: string, pause: { resumes_at: number } | null = null) => ({
+    id,
+    status,
+    pause_collection: pause,
+    billing_cycle_anchor: 1792065600,
+    items: { data: [{ current_period_end: 1794744000 }] },
+  })
   beforeEach(() => {
     calls.length = 0
   })
@@ -145,24 +243,27 @@ describe('StripePauses', () => {
     expect(calls[1]!.body).toBe('pause_collection=')
   })
 
-  it("finds a customer's one live subscription and reads its pause", async () => {
+  it("finds a customer's one live subscription with Stripe's renewal date, anchor and pause", async () => {
     const s = new StripePauses(
       'rk_test',
-      fakeFetch([
-        reply({
-          data: [
-            { id: 'sub_old', status: 'canceled', pause_collection: null },
-            { id: 'sub_1', status: 'active', pause_collection: { behavior: 'void', resumes_at: 1797249600 } },
-          ],
-        }),
-      ]),
+      fakeFetch([reply({ data: [sub('sub_old', 'canceled'), sub('sub_1', 'active', { resumes_at: 1797249600 })] })]),
     )
-    expect(await s.findSubscription('cus_1')).toEqual({ id: 'sub_1', pausedUntil: new Date('2026-12-14T12:00:00Z') })
+    expect(await s.findSubscription('cus_1')).toEqual({
+      id: 'sub_1',
+      pausedUntil: new Date('2026-12-14T12:00:00Z'),
+      nextChargeAt: new Date(1794744000 * 1000),
+      anchor: new Date(1792065600 * 1000),
+    })
+  })
+
+  it("uses the invoice's own subscription for a customer ref", async () => {
+    const s = new StripePauses('rk_test', fakeFetch([reply(sub('sub_9', 'active'))]))
+    expect((await s.findSubscription('cus_1', 'sub_9'))?.id).toBe('sub_9')
+    expect(calls[0]!.url).toBe('https://api.stripe.com/v1/subscriptions/sub_9')
   })
 
   it('refuses a customer with two live subscriptions', async () => {
-    const live = { status: 'active', pause_collection: null }
-    const s = new StripePauses('rk_test', fakeFetch([reply({ data: [{ id: 'sub_a', ...live }, { id: 'sub_b', ...live }] })]))
+    const s = new StripePauses('rk_test', fakeFetch([reply({ data: [sub('sub_a', 'active'), sub('sub_b', 'active')] })]))
     await expect(s.findSubscription('cus_1')).rejects.toThrow(/2 live subscriptions/)
   })
 })

@@ -5,7 +5,8 @@ import { billingEvents, clients, contacts, retainers, type Retainer } from '../d
 import { DeskError } from './errors'
 import { STRIPE_REF } from '../billing/stripe'
 import { type Principal, requireAdmin } from './principal'
-import { describeRetainer, requireOpenRetainer, settleSkippedCharges, syncStripePause } from './retainers'
+import { isDolt } from '../db/dolt'
+import { describeRetainer, lockRetainer, requireOpenRetainer, settleSkippedCharges, syncStripePause } from './retainers'
 import { chargeDateFor, monthKey, shiftMonth } from './time'
 
 
@@ -89,11 +90,12 @@ async function retainerForInvoice(db: DbOrTx, inv: StripeInvoice): Promise<Retai
  * charge; anything else is recorded and left alone. Redelivered events are
  * no-ops. Returns what the desk did, for the webhook response and the log.
  */
-export function applyStripeEvent(db: Db, event: StripeEvent) {
-  return db.transaction((tx) => applyInTx(tx, event))
+export async function applyStripeEvent(db: Db, event: StripeEvent) {
+  const dolt = await isDolt(db)
+  return db.transaction((tx) => applyInTx(tx, event, dolt))
 }
 
-async function applyInTx(db: DbOrTx, event: StripeEvent): Promise<StripeOutcome> {
+async function applyInTx(db: DbOrTx, event: StripeEvent, dolt: boolean): Promise<StripeOutcome> {
   const [seen] = await db.select().from(billingEvents).where(eq(billingEvents.id, event.id))
   if (seen) return { outcome: 'duplicate', retainerId: seen.retainerId ?? null }
 
@@ -116,8 +118,10 @@ async function applyInTx(db: DbOrTx, event: StripeEvent): Promise<StripeOutcome>
     await record({ ...base, outcome: 'unmatched' })
     return { outcome: 'unmatched', retainerId: null }
   }
+  // Hold the retainer so a pause or unpause can't interleave with this payment.
+  const locked = await lockRetainer(db, matched.id, dolt)
   // Charges skipped by a pause never send an invoice; step past them first.
-  const r = await settleSkippedCharges(db, matched, paidAt)
+  const r = await settleSkippedCharges(db, locked, paidAt)
 
   const windowOpens = new Date(r.currentPeriodEnd.getTime() - EARLY_PAYMENT_DAYS * 86_400_000)
   if (paidAt < windowOpens) {
@@ -127,8 +131,10 @@ async function applyInTx(db: DbOrTx, event: StripeEvent): Promise<StripeOutcome>
   const next = nextChargeAfter(r.currentPeriodEnd)
   await db.update(retainers).set({ currentPeriodEnd: next }).where(eq(retainers.id, r.id))
   // If the month this payment moves onto is paused, Stripe has to stop before that charge.
-  await syncStripePause(db, { ...r, currentPeriodEnd: next, billingRef: STRIPE_REF.test(r.billingRef ?? '') ? r.billingRef : (inv.customer ?? null) }, { strict: false })
-  await record({ ...base, retainerId: r.id, outcome: `next charge ${next.toISOString().slice(0, 10)}` })
+  // A Stripe failure doesn't block recording the payment; the outcome says so.
+  const billing = await syncStripePause(db, { ...r, currentPeriodEnd: next }, { kind: 'payment', subscription: inv.subscription })
+  const note = billing.stripe === 'error' ? '; Stripe pause not updated' : ''
+  await record({ ...base, retainerId: r.id, outcome: `next charge ${next.toISOString().slice(0, 10)}${note}` })
   return { outcome: 'advanced', retainerId: r.id, nextChargeAt: next }
 }
 
@@ -138,7 +144,9 @@ export async function linkBilling(db: DbOrTx, p: Principal, clientRef: string, r
   if (!STRIPE_REF.test(ref)) throw new DeskError('invalid', 'Use a Stripe customer (cus_…) or subscription (sub_…) id')
   const r = await requireOpenRetainer(db, p, clientRef)
   const [row] = await db.update(retainers).set({ billingRef: ref }).where(eq(retainers.id, r.id)).returning()
-  return { billingRef: row!.billingRef }
+  // A pause recorded before the link reaches Stripe now.
+  const billing = await syncStripePause(db, row!, { kind: 'link' })
+  return { billingRef: row!.billingRef, billing }
 }
 
 /** What the client sees of a payment: only ones matched to their retainer. */

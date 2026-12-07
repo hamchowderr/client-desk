@@ -128,7 +128,7 @@ A paid invoice finds its retainer by the Stripe customer or subscription id (`li
 
 ### Pauses stop the Stripe charge
 
-A paused month is skipped in Stripe too. The desk sets the subscription's `pause_collection` (`behavior: void`), so Stripe keeps the subscription active and voids that month's invoice. Collection resumes a day before the first charge after the paused months. A pause of the next charge is set at once; a pause of a later month is set when the charge before it is paid. Unpausing lifts it. If Stripe refuses, the pause isn't saved.
+A paused month is skipped in Stripe too. The desk sets the subscription's `pause_collection` (`behavior: void`), so Stripe keeps the subscription active and voids that month's invoice. Dates come from Stripe's own next renewal and billing anchor, not the desk's copy: collection resumes a day before the first renewal after the paused months. A pause of the next renewal is set at once; a pause of a later month is set when the renewal before it is paid; unpausing lifts or shortens it; linking a retainer to Stripe applies any pause already recorded. A month Stripe has already charged can't be paused. A pause or unpause that Stripe refuses isn't saved. A payment is always recorded; if Stripe couldn't be updated, its line in `billing_history` ends with "Stripe pause not updated".
 
 This needs `STRIPE_SECRET_KEY` on the server: a restricted key with Subscriptions write. Without it, a retainer linked to Stripe (`link_billing`) can't be paused; one without a Stripe link is paused in the desk only.
 

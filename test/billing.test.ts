@@ -115,6 +115,6 @@ describe('stripe payments', () => {
 
   it('only takes Stripe customer or subscription ids', async () => {
     await expect(linkBilling(db, OWNER, 'EA', 'acct_123')).rejects.toMatchObject({ code: 'invalid' })
-    await expect(linkBilling(db, OWNER, 'EA', 'sub_123')).resolves.toEqual({ billingRef: 'sub_123' })
+    await expect(linkBilling(db, OWNER, 'EA', 'sub_123')).resolves.toEqual({ billingRef: 'sub_123', billing: { stripe: 'collecting' } })
   })
 })

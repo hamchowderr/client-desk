@@ -700,7 +700,7 @@ export const clientOps = [
   }),
   op({
     id: 'request_pause',
-    description: 'Pause this client for a month; that month is not charged. Only the retainer owner should ask; must be before that month’s charge, max three months in a row.',
+    description: 'Pause this client for a month; with Stripe billing, that month is not charged. Only the retainer owner should ask; must be before that month’s charge, max three months in a row.',
     audience: 'client',
     input: z.object({ month }),
     run: (db, p, i) => pauseMonth(db, clientOnly(p), clientOnly(p).clientId, i.month),

@@ -6,20 +6,37 @@
  * it on Stripe directly; the plugin only reads the subscription's status,
  * which stays active.
  */
+
 /** A Stripe customer (cus_) or subscription (sub_) id, as a retainer's billing ref. */
 export const STRIPE_REF = /^(cus|sub)_[A-Za-z0-9]+$/
 export const isStripeRef = (ref: string | null | undefined): ref is string => STRIPE_REF.test(ref ?? '')
 
-export type StripeSubscriptionPause ={ id: string; pausedUntil: Date | null }
+/**
+ * A live subscription as Stripe has it. `nextChargeAt` is Stripe's own next
+ * renewal and `anchor` its billing-cycle anchor, so pause dates follow
+ * Stripe's calendar rather than the desk's copy of it.
+ */
+export type StripeSubscriptionPause = { id: string; pausedUntil: Date | null; nextChargeAt: Date; anchor: Date }
 
 export interface PauseGateway {
-  /** The subscription behind a customer (cus_) or subscription (sub_) id, or null when there is no live one. */
-  findSubscription(ref: string): Promise<StripeSubscriptionPause | null>
+  /**
+   * The subscription behind a customer (cus_) or subscription (sub_) id, or
+   * null when there is no live one. `prefer` picks one of a customer's
+   * subscriptions (the one an invoice belongs to).
+   */
+  findSubscription(ref: string, prefer?: string | null): Promise<StripeSubscriptionPause | null>
   /** Void invoices until `resumesAt`; null lifts the pause. */
   setPause(subscriptionId: string, resumesAt: Date | null): Promise<void>
 }
 
-type StripeSub = { id: string; status: string; pause_collection: { resumes_at: number | null } | null }
+type StripeSub = {
+  id: string
+  status: string
+  pause_collection: { resumes_at: number | null } | null
+  billing_cycle_anchor: number
+  current_period_end?: number
+  items?: { data: { current_period_end?: number }[] }
+}
 
 const LIVE = new Set(['active', 'trialing', 'past_due'])
 
@@ -47,12 +64,21 @@ export class StripePauses implements PauseGateway {
 
   private static toPause(s: StripeSub): StripeSubscriptionPause {
     const at = s.pause_collection?.resumes_at
-    return { id: s.id, pausedUntil: s.pause_collection ? (at ? new Date(at * 1000) : new Date(8.64e15)) : null }
+    // current_period_end sits on the subscription items in current API versions.
+    const end = s.items?.data[0]?.current_period_end ?? s.current_period_end
+    if (!end) throw new Error(`Stripe subscription ${s.id} has no current period end`)
+    return {
+      id: s.id,
+      pausedUntil: s.pause_collection ? (at ? new Date(at * 1000) : new Date(8.64e15)) : null,
+      nextChargeAt: new Date(end * 1000),
+      anchor: new Date(s.billing_cycle_anchor * 1000),
+    }
   }
 
-  async findSubscription(ref: string) {
-    if (ref.startsWith('sub_')) {
-      const s = await this.call<StripeSub>('GET', `/subscriptions/${encodeURIComponent(ref)}`)
+  async findSubscription(ref: string, prefer?: string | null) {
+    const id = ref.startsWith('sub_') ? ref : prefer?.startsWith('sub_') ? prefer : null
+    if (id) {
+      const s = await this.call<StripeSub>('GET', `/subscriptions/${encodeURIComponent(id)}`)
       return LIVE.has(s.status) ? StripePauses.toPause(s) : null
     }
     const list = await this.call<{ data: StripeSub[] }>(
@@ -74,7 +100,7 @@ export class StripePauses implements PauseGateway {
 
 let configured: PauseGateway | null | undefined
 
-/** Stripe from the environment (STRIPE_SECRET_KEY, a restricted key with subscription write), or null. */
+/** Stripe from the environment (STRIPE_SECRET_KEY, a restricted key with Subscriptions write), or null. */
 export function pausesFromEnv(): PauseGateway | null {
   if (configured !== undefined) return configured
   const key = process.env.STRIPE_SECRET_KEY
