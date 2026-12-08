@@ -132,6 +132,12 @@ A paused month is skipped in Stripe too. The desk sets the subscription's `pause
 
 This needs `STRIPE_SECRET_KEY` on the server: a restricted key with Subscriptions write. Without it, a retainer linked to Stripe (`link_billing`) can't be paused; one without a Stripe link is paused in the desk only.
 
+### Billing link and pause emails
+
+`billing_history` and the client's `my_billing` return `manageBillingAt`: the hub page where a client updates their card or sees their subscription (`https://hub.otakusolutions.io/customer-profile/subscriptions`, or `DESK_BILLING_URL`). Only retainers linked to Stripe get it.
+
+After a pause or unpause is saved, from Chowderr or the client, the retainer owner gets one email through FluentCRM: the month, the charge that is skipped (Stripe-billed retainers only), when billing restarts, and the hub link. A repeat of a pause already saved sends nothing. A mail outage never fails the pause. `DESK_CLIENT_EMAILS=off` turns these off with the other client emails.
+
 ### New clients from the hub checkout
 
 When someone pays for the Retainer on the hub, the "Welcome: Retainer" automation in FluentCRM posts the payer to `https://desk.otakusolutions.io/desk/hooks/retainer-paid` (an outgoing webhook step, header `x-hook-secret`). The desk adds them as a client: the company name (or their name), a free code, the payer as the retainer owner so they can sign in, and a retainer at `DESK_RETAINER_RATE_CENTS` (default 150000, $1,500) with one active request, charged again a month later and in onboarding until the kickoff is logged. A payer who is already a contact on any client changes nothing, so a repeat or a reactivation is safe; restart an ended retainer by hand. The body is the raw contact or custom data (`email`, `first_name`, `last_name`, `company`). Set `DESK_HOOK_SECRET` on the server; without it the hook answers 503.

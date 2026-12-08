@@ -163,6 +163,14 @@ async function applyInTx(db: DbOrTx, event: StripeEvent, dolt: boolean): Promise
   return pending ? { ...result, stripePending: true } : result
 }
 
+/** The hub page where a client manages their subscription and card (FluentCart's Subscription Plans). */
+export const DEFAULT_BILLING_PAGE = 'https://hub.otakusolutions.io/customer-profile/subscriptions'
+
+/** Where this retainer's client manages billing: the hub page for a retainer billed through Stripe, else null. */
+export function billingPageFor(r: Pick<Retainer, 'billingRef'>): string | null {
+  return STRIPE_REF.test(r.billingRef ?? '') ? process.env.DESK_BILLING_URL || DEFAULT_BILLING_PAGE : null
+}
+
 /** Point a retainer at its billing record: a Stripe customer (cus_) or subscription (sub_) id. */
 export async function linkBilling(db: DbOrTx, p: Principal, clientRef: string, ref: string) {
   requireAdmin(p)
@@ -197,6 +205,7 @@ export async function billingHistory(db: DbOrTx, p: Principal, clientRef: string
     retainer,
     ...(admin ? { billingRef: r.billingRef } : {}),
     nextChargeAt: retainer.nextChargeAt,
+    manageBillingAt: billingPageFor(r),
     payments: rows
       .filter((e) => admin || CLIENT_OUTCOMES(e.outcome))
       .map((e) => ({

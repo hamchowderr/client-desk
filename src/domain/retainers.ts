@@ -310,6 +310,23 @@ export async function pauseMonth(
   })
 }
 
+/**
+ * For a pause email: the charge `month` opens, and, while it's paused, the
+ * charge that restarts billing after its run of paused months.
+ */
+export async function pauseDates(db: DbOrTx, clientId: string, month: string) {
+  const r = await loadOpenRetainer(db, clientId)
+  if (!r) return null
+  const paused = new Set((await listPauses(db, r.id)).map((x) => x.month))
+  let next = shiftMonth(month, 1)
+  while (paused.has(next)) next = shiftMonth(next, 1)
+  return {
+    retainer: r,
+    chargeOn: chargeDateFor(month, r.currentPeriodEnd),
+    restartsOn: paused.has(month) ? chargeDateFor(next, r.currentPeriodEnd) : null,
+  }
+}
+
 /** How many months ahead the pause calendar shows. */
 export const PAUSE_PLAN_MONTHS = 6
 

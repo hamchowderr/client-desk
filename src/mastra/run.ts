@@ -3,7 +3,7 @@ import { getDb } from '../db/client'
 import { commitVersion, isDolt, isWriteConflict } from '../db/dolt'
 import { resolveClient } from '../domain/clients'
 import { syncClientToCrm } from '../domain/crm'
-import { clientEmailsOn, emailClient, type Notice, noticeEmail } from '../domain/notify'
+import { clientEmailsOn, emailClient, emailPause, type Notice, noticeEmail } from '../domain/notify'
 import { formatRequestId } from '../domain/refs'
 import { resolveRequest } from '../domain/requests'
 import { OWNER, type Principal, authorOf } from '../domain/principal'
@@ -20,7 +20,30 @@ export async function runOp(op: Op, principal: Principal, input: any) {
   const result = await runVersioned(op, principal, input)
   if (CRM_OPS.has(op.id)) void mirrorToCrm(principal, input)
   if (principal.kind === 'admin' && NOTICE_OPS.has(op.id)) void notifyClient(op.id, input)
+  if (PAUSE_OPS.has(op.id)) void notifyPause(op.id, principal, input, result)
   return result
+}
+
+/** A pause or unpause, from Chowderr or the client: the owner gets the dates by email. */
+const PAUSE_OPS = new Set(['pause_month', 'request_pause', 'unpause_month'])
+
+/** Best effort, after the pause is saved: a mail outage never fails it. */
+export async function notifyPause(
+  opId: string,
+  principal: Principal,
+  input: Record<string, any>,
+  result: unknown,
+  crm = crmFromEnv(),
+) {
+  if (!crm || !clientEmailsOn()) return
+  if ((result as { alreadyPaused?: boolean } | null)?.alreadyPaused) return
+  try {
+    const db = getDb()
+    const clientId = principal.kind === 'client' ? principal.clientId : (await resolveClient(db, OWNER, String(input.client))).id
+    await emailPause(db, crm, clientId, opId === 'unpause_month' ? 'unpaused' : 'paused', String(input.month))
+  } catch (e) {
+    console.error('pause email failed', e)
+  }
 }
 
 /** Moves that need the client: something to review, a question, an update for them. */
