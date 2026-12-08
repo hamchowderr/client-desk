@@ -666,7 +666,7 @@ export const clientOps = [
   }),
   op({
     id: 'my_billing',
-    description: 'This client’s plan, next charge date, paused months and past payments. For questions about money beyond that, Chowderr replies.',
+    description: 'This client’s plan, next charge date, paused months, past payments, and manageBillingAt: the hub page where they update their card or see their subscription. For questions about money beyond that, Chowderr replies.',
     audience: 'client',
     input: z.object({}),
     run: (db, p) => billingHistory(db, clientOnly(p), clientOnly(p).clientId),
