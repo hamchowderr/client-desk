@@ -94,6 +94,23 @@ describe('a pause stops the Stripe charge', () => {
     expect(await pausedMonths(db)).toEqual([])
   })
 
+  it('re-pausing a month the desk has but Stripe lacks pauses Stripe', async () => {
+    const r = await requireOpenRetainer(db, OWNER, 'EA')
+    await db.insert(pauses).values({ retainerId: r.id, month: '2026-11', requestedAt: before }) // saved without a sync
+    expect(stripe.pausedUntil).toBeNull()
+    const res = await pauseMonth(db, OWNER, 'EA', '2026-11', before)
+    expect(res).toMatchObject({ alreadyPaused: true, billing: { stripe: 'paused', until: new Date('2026-12-14T12:00:00Z') } })
+    expect(stripe.sent).toEqual(['2026-12-14T12:00:00.000Z'])
+    expect(await pausedMonths(db)).toEqual(['2026-11'])
+  })
+
+  it('re-pausing a month Stripe already has paused sends nothing new', async () => {
+    await pauseMonth(db, OWNER, 'EA', '2026-11', before)
+    const res = await pauseMonth(db, OWNER, 'EA', '2026-11', before)
+    expect(res).toMatchObject({ alreadyPaused: true, billing: { stripe: 'paused' } })
+    expect(stripe.sent).toEqual(['2026-12-14T12:00:00.000Z'])
+  })
+
   it('if Stripe refuses, no pause is recorded and the client gets a plain message', async () => {
     stripe.fail = true
     const err = await pauseMonth(db, OWNER, 'EA', '2026-11', before).catch((e) => e)

@@ -296,7 +296,11 @@ export async function pauseMonth(
   return db.transaction(async (tx) => {
     const locked = await lockRetainer(tx, r.id, dolt)
     const existing = (await listPauses(tx, r.id)).map((x) => x.month)
-    if (existing.includes(month)) return { retainerId: r.id, month, alreadyPaused: true }
+    if (existing.includes(month)) {
+      // Still check Stripe: a pause saved before the sync existed, or whose sync failed, would let the charge through.
+      const billing = await syncStripePause(tx, locked, { kind: 'pause', month }, now)
+      return { retainerId: r.id, month, alreadyPaused: true, skipsChargeOn: charge, billing }
+    }
     const all = new Set([...existing, month])
     let run = 1
     for (let m = shiftMonth(month, -1); all.has(m); m = shiftMonth(m, -1)) run++
