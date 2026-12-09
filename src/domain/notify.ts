@@ -2,7 +2,11 @@ import { and, eq, isNotNull } from 'drizzle-orm'
 import type { CrmAdapter } from '../crm'
 import type { DbOrTx } from '../db/client'
 import { contacts } from '../db/schema'
+import { billingPageFor } from './billing'
+import { resolveClient } from './clients'
+import { OWNER } from './principal'
 import type { Recap } from './recap'
+import { pauseDates } from './retainers'
 
 /**
  * Emails to a client's people when something needs them: work is ready for
@@ -82,6 +86,62 @@ ${quiet ? '<p>Nothing is open right now. Whenever you have something new, send i
 ${button(askClaudeUrl('Show me my week'), 'See it in Claude')}
 ${signOff}`,
   }
+}
+
+/** A pause or unpause, told to the retainer owner. Dates are in the client's timezone. */
+export type PauseNotice = {
+  kind: 'paused' | 'unpaused'
+  month: string
+  chargeOn: Date
+  restartsOn: Date | null
+  billingUrl: string | null
+  timeZone: string
+}
+
+const monthName = (month: string) =>
+  new Date(`${month}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+
+export function pauseEmail(n: PauseNotice, firstName: string): Email {
+  const day = (d: Date) => d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: n.timeZone })
+  const name = monthName(n.month)
+  const manage = n.billingUrl ? button(n.billingUrl, 'Manage your subscription') : ''
+  if (n.kind === 'unpaused') {
+    return {
+      subject: `Your retainer is back on for ${name}`,
+      html: `${hello(firstName)}
+<p>The pause for <strong>${esc(name)}</strong> is removed. That month is charged as usual on ${esc(day(n.chargeOn))}.</p>
+${manage}
+${signOff}`,
+    }
+  }
+  const charge = n.billingUrl
+    ? `<p>The charge on ${esc(day(n.chargeOn))} is skipped${n.restartsOn ? `, and billing restarts on ${esc(day(n.restartsOn))}` : ''}.</p>`
+    : ''
+  return {
+    subject: `Your retainer is paused for ${name}`,
+    html: `${hello(firstName)}
+<p>Your retainer is paused for <strong>${esc(name)}</strong>.</p>
+${charge}
+<p>Your queue and your place are kept. Work starts again when the pause ends.</p>
+${manage}
+${signOff}`,
+  }
+}
+
+/** Email the retainer owner about a pause or unpause that was just saved; returns who it went to. */
+export async function emailPause(db: DbOrTx, crm: CrmAdapter, clientId: string, kind: PauseNotice['kind'], month: string) {
+  const dates = await pauseDates(db, clientId, month)
+  if (!dates) return []
+  const client = await resolveClient(db, OWNER, clientId)
+  const notice: PauseNotice = {
+    kind,
+    month,
+    chargeOn: dates.chargeOn,
+    restartsOn: dates.restartsOn,
+    billingUrl: billingPageFor(dates.retainer),
+    timeZone: client.timezone,
+  }
+  return emailClient(db, crm, clientId, (first) => pauseEmail(notice, first))
 }
 
 /** The retainer owner: the one person on the client's side the desk emails. */

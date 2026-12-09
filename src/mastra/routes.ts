@@ -98,7 +98,8 @@ export const deskRoutes: ApiRoute[] = [
             console.error('dolt commit failed', e),
           )
         }
-        return c.json(result)
+        // Stripe resends a non-2xx event; the redelivery retries the pause.
+        return result.stripePending ? c.json(result, 503) : c.json(result)
       } catch (e) {
         const { status, body } = toErrorResponse(e)
         return c.json(body, status as 400)

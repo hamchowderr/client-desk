@@ -10,6 +10,10 @@ services:
       - MASTRA_DATABASE_URL=${MASTRA_DATABASE_URL}
       - DESK_ADMIN_KEY=${DESK_ADMIN_KEY}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
+      # Restricted key (Subscriptions write) so a pause stops the Stripe charge.
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
+      # Where clients manage their subscription; defaults to the hub's Subscription Plans page.
+      - DESK_BILLING_URL=${DESK_BILLING_URL:-}
       - FLUENTCRM_AUTH=${FLUENTCRM_AUTH:-}
       # The hub's Retainer automation adds paying clients with this secret; unset turns the hook off.
       - DESK_HOOK_SECRET=${DESK_HOOK_SECRET:-}
