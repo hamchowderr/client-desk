@@ -69,6 +69,7 @@ async function notifyClient(opId: string, input: Record<string, any>) {
 function noticeFor(opId: string, input: Record<string, any>) {
   if (opId === 'deliver_request') return { kind: 'review' as const, note: String(input.note ?? '') }
   if (opId === 'wait_on_client') return { kind: 'question' as const, question: String(input.question ?? '') }
+  if (opId === 'add_update' && input.asksClient) return { kind: 'question' as const, question: String(input.body ?? '') }
   if (opId === 'add_update' && input.visibility === 'client') return { kind: 'update' as const, body: String(input.body ?? '') }
   return null
 }

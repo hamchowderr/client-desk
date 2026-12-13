@@ -1,4 +1,9 @@
-/** One request: its stages, what starts it and what comes back, its story, and what can be done next. */
+/**
+ * One request. The admin card shows everything: stages, what starts it and what
+ * comes back, its story, and what can be done next. The client card leads with
+ * the newest update and the one thing they can do; the request's details and
+ * earlier updates fold away until they ask for them.
+ */
 import {
   call,
   dayTime,
@@ -42,6 +47,7 @@ export type Req = {
 }
 
 let showAll = false
+let showDetails = false
 
 const who = (author: string, admin: boolean) => {
   if (author === 'owner' || (author.startsWith('agent:') && author.includes('@'))) return 'Chowderr'
@@ -49,10 +55,11 @@ const who = (author: string, admin: boolean) => {
   return 'Assistant'
 }
 
-function timeline(r: Req, admin: boolean) {
+function timeline(r: Req, admin: boolean, all: boolean) {
+  if (!admin) return clientEarlier(r, all)
   const events = r.timeline ?? []
   if (!events.length) return ''
-  const shown = showAll ? events : events.slice(-3)
+  const shown = all ? events : events.slice(-3)
   return `<div class="tl">${shown
     .map(
       (e) => `<div class="ev ${esc(e.kind)}">
@@ -64,9 +71,44 @@ function timeline(r: Req, admin: boolean) {
     )
     .join('')}</div>${
     events.length > 3
-      ? `<button class="ghost small" data-act="toggle-tl">${showAll ? 'Show less' : `Show all ${events.length} updates`}</button>`
+      ? `<button class="ghost small" data-act="toggle-tl">${all ? 'Show less' : `Show all ${events.length} updates`}</button>`
       : ''
   }`
+}
+
+/** The client's newest update, in full. */
+function latest(r: Req) {
+  const e = r.timeline?.at(-1)
+  if (!e) return ''
+  return `<div class="soft latest" style="margin-top:12px"><div class="eyebrow">Latest · ${esc(who(e.author, false))} · ${esc(
+    dayTime(e.at),
+  )}</div><div class="body">${esc(e.body)}</div></div>`
+}
+
+/** Earlier client updates, folded until asked for. */
+function clientEarlier(r: Req, all: boolean) {
+  const earlier = (r.timeline ?? []).slice(0, -1)
+  if (!earlier.length) return ''
+  if (!all) return ''
+  return `<div class="tl earlier">${earlier
+    .map(
+      (e) => `<div class="ev ${esc(e.kind)}">
+        <div class="small muted">${esc(who(e.author, false))} · ${esc(dayTime(e.at))}</div>
+        <div class="body">${esc(e.body)}</div>
+      </div>`,
+    )
+    .join('')}</div>`
+}
+
+/** The client card's fold toggles: request details, then earlier updates. */
+function clientToggles(r: Req, details: boolean, all: boolean) {
+  const earlier = Math.max(0, (r.timeline?.length ?? 0) - 1)
+  const out = [`<button class="ghost small" data-act="toggle-details" aria-expanded="${details}">${details ? 'Hide details' : 'Details'}</button>`]
+  if (earlier)
+    out.push(
+      `<button class="ghost small" data-act="toggle-tl" aria-expanded="${all}">${all ? 'Hide earlier updates' : `Earlier updates (${earlier})`}</button>`,
+    )
+  return `<div class="row" style="margin-top:8px;gap:6px">${out.join('')}</div>`
 }
 
 const scoped = (r: Req) => !!(r.type && r.trigger && r.result && r.sizeDays)
@@ -102,8 +144,10 @@ function adminActions(r: Req) {
   return out.slice(0, 2)
 }
 
-export function renderRequest(r: Req, opts: { admin: boolean; banner?: string }) {
+/** The card's HTML. Pure, so the folded and unfolded states can be tested. */
+export function requestHtml(r: Req, opts: { admin: boolean; banner?: string; details?: boolean; allUpdates?: boolean }) {
   const { admin } = opts
+  const open = admin || !!opts.details
   const replyOwed = r.replyDueAt && !r.firstResponseAt && r.status !== 'done' && r.status !== 'declined'
   const facts = [
     r.for ? `For ${r.for.name}` : null,
@@ -112,7 +156,7 @@ export function renderRequest(r: Req, opts: { admin: boolean; banner?: string })
     r.needsCall ? 'Needs a call' : null,
   ].filter(Boolean)
 
-  draw(`<div class="card appear">
+  return `<div class="card appear">
     ${opts.banner ? `<div class="toast ok" style="margin:0 0 12px">${esc(opts.banner)}</div>` : ''}
     <div class="spread">
       <span class="rid">${esc(r.id)}${admin && r.client ? ` · ${esc(r.client)}` : ''}</span>
@@ -120,9 +164,10 @@ export function renderRequest(r: Req, opts: { admin: boolean; banner?: string })
     </div>
     <h1 style="margin-top:6px">${esc(r.title)}</h1>
     ${facts.length ? `<p class="small muted" style="margin-top:4px">${facts.map(esc).join(' · ')}</p>` : ''}
-    ${stages(r.status)}
+    ${open ? stages(r.status) : ''}
     ${r.status === 'active' ? progress(r.startedAt ?? null, r.sizeDays) : ''}
-    <div class="flow">
+    ${admin ? '' : latest(r)}
+    ${open ? `<div class="flow">
       <div class="box ${r.trigger ? '' : 'missing'}"><div class="eyebrow">When this happens</div><div>${
         r.trigger ? esc(r.trigger) : '<span class="muted">Not set yet</span>'
       }</div></div>
@@ -140,7 +185,7 @@ export function renderRequest(r: Req, opts: { admin: boolean; banner?: string })
       return `${pair.length ? `<div class="pair">${pair.join('')}</div>` : ''}${
         r.links ? `<div style="margin-top:8px">${box('Links and examples', r.links)}</div>` : ''
       }`
-    })()}
+    })()}` : ''}
     ${
       replyOwed
         ? `<p class="small" style="margin-top:12px">${
@@ -156,12 +201,18 @@ export function renderRequest(r: Req, opts: { admin: boolean; banner?: string })
         : ''
     }
     ${!admin && r.status === 'in_review' && approved(r) ? `<p class="small" style="margin-top:12px;color:var(--ok)">You approved it. Chowderr will close it out.</p>` : ''}
-    ${timeline(r, admin)}
+    ${timeline(r, admin, !!opts.allUpdates)}
+    ${admin ? '' : clientToggles(r, open, !!opts.allUpdates)}
     ${(() => {
       const acts = admin ? adminActions(r) : clientActions(r)
       return acts.length ? `<div class="actions">${acts.join('')}</div>` : ''
     })()}
-  </div>`)
+  </div>`
+}
+
+export function renderRequest(r: Req, opts: { admin: boolean; banner?: string }) {
+  const { admin } = opts
+  draw(requestHtml(r, { ...opts, details: showDetails, allUpdates: showAll }))
 
   const refresh = async (banner?: string) => {
     const fresh = await call<Req>(admin ? 'get_request' : 'get_my_request', { request: r.id })
@@ -177,6 +228,10 @@ export function renderRequest(r: Req, opts: { admin: boolean; banner?: string })
     {
       'toggle-tl': () => {
         showAll = !showAll
+        renderRequest(r, opts)
+      },
+      'toggle-details': () => {
+        showDetails = !showDetails
         renderRequest(r, opts)
       },
       'open-deliverable': () => openLink(r.deliverableUrl!),

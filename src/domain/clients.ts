@@ -7,6 +7,7 @@ import {
   contacts,
   requests,
   type Client,
+  updates,
 } from '../db/schema'
 import { DeskError, notFound } from './errors'
 import { type Principal, assertCanSeeClient, requireAdmin } from './principal'
@@ -137,6 +138,7 @@ export async function getClientOverview(db: DbOrTx, p: Principal, ref: string, n
     deliveredAt: r.deliveredAt,
     replyDueAt: r.firstResponseAt ? null : r.replyDueAt,
   })
+  const todo = await clientTodo(db, open, summarize)
   const contactRows =
     p.kind === 'admin'
       ? await db.select().from(contacts).where(eq(contacts.clientId, client.id))
@@ -156,9 +158,54 @@ export async function getClientOverview(db: DbOrTx, p: Principal, ref: string, n
     queue: open.filter((r) => r.status === 'queued').map(summarize),
     inReview: open.filter((r) => r.status === 'in_review').map(summarize),
     waitingOnClient: open.filter((r) => r.status === 'waiting_on_client').map(summarize),
+    todo,
     intake: open.filter((r) => r.status === 'new' || r.status === 'scoping').map(summarize),
     ...(p.kind === 'admin' ? { contacts: contactRows } : {}),
   }
+}
+
+/** The client's approval line on a delivered request (see the app's "Looks good" button). */
+export const APPROVAL = 'Looks good, approved.'
+const NEXT_MAX = 280
+
+/** First paragraph of an update, short enough to read in a list. */
+function firstStep(body: string) {
+  const para = body.trim().split(/\n\s*\n/)[0]!.trim()
+  return para.length > NEXT_MAX ? `${para.slice(0, NEXT_MAX - 1).trimEnd()}…` : para
+}
+
+/**
+ * What the client has to do, each with one next step: requests waiting on them
+ * (the step is the newest update Chowderr posted for them) and delivered work
+ * they haven't approved yet. Everything else is Otaku's move.
+ */
+async function clientTodo<T extends { id: string; status: string; deliveredAt: Date | null }, S>(
+  db: DbOrTx,
+  open: T[],
+  summarize: (r: T) => S,
+) {
+  const mine = open.filter((r) => r.status === 'waiting_on_client' || r.status === 'in_review')
+  if (!mine.length) return []
+  const notes = await db
+    .select()
+    .from(updates)
+    .where(and(inArray(updates.requestId, mine.map((r) => r.id)), eq(updates.visibility, 'client')))
+    .orderBy(asc(updates.createdAt))
+  const out: Array<S & { next: string }> = []
+  for (const r of mine) {
+    const timeline = notes.filter((u) => u.requestId === r.id)
+    if (r.status === 'in_review') {
+      const approved = timeline.some(
+        (u) => u.kind === 'client_message' && u.body === APPROVAL && (!r.deliveredAt || u.createdAt >= r.deliveredAt),
+      )
+      if (!approved) out.push({ ...summarize(r), next: 'Review the delivered work: approve it or ask for changes.' })
+      continue
+    }
+    const ask = timeline.filter((u) => u.kind !== 'client_message' && u.kind !== 'status').at(-1)
+    out.push({ ...summarize(r), next: ask ? firstStep(ask.body) : 'Chowderr is waiting on you. Open it to see what is needed.' })
+  }
+  // Questions first: they block work; reviews after.
+  return out.sort((a: any, b: any) => (a.status === b.status ? 0 : a.status === 'waiting_on_client' ? -1 : 1))
 }
 
 export async function listClients(db: DbOrTx, p: Principal, opts: { includePast?: boolean } = {}) {

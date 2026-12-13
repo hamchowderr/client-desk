@@ -13,6 +13,7 @@
     "pretest": "npm run build:apps",
     "test": "vitest run",
     "test:mcp": "tsx test/e2e/mcp-smoke.ts",
+    "test:client-agent": "tsx test/e2e/client-agent-eval.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/scripts/migrate.ts",
     "key:create": "tsx src/scripts/create-key.ts",

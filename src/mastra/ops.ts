@@ -514,12 +514,16 @@ export const adminOps = [
   }),
   op({
     id: 'add_update',
-    description: 'Add a note to a request’s timeline. Internal by default; set visibility to client for something the client should see.',
+    description: 'Add a note to a request’s timeline. Internal by default; set visibility to client for something the client should see, and asksClient when it asks them to do something.',
     audience: 'admin',
     input: z.object({
       request: requestRef,
       body: z.string(),
       visibility: z.enum(['internal', 'client']).optional(),
+      asksClient: z
+        .boolean()
+        .optional()
+        .describe('True when the update asks the client to do something. It is shown to them and the request waits on them, on their to-do, until they reply.'),
     }),
     run: (db, p, { request, ...rest }) => addUpdate(db, p, request, rest),
     http: { method: 'POST', path: '/desk/requests/:request/updates' },
@@ -585,7 +589,7 @@ export const adminOps = [
 export const clientOps = [
   op({
     id: 'my_status',
-    description: 'This client’s retainer (status, next charge, paused months), active work, queue and anything waiting on them.',
+    description: 'This client’s retainer (status, next charge, paused months), active work, queue and anything waiting on them. For the overview only; for one request use get_my_request.',
     audience: 'client',
     input: z.object({}),
     run: (db, p) => getClientOverview(db, p, clientOnly(p).clientId),
@@ -604,7 +608,7 @@ export const clientOps = [
   }),
   op({
     id: 'get_my_request',
-    description: 'One of this client’s requests with its client-visible timeline.',
+    description: 'One of this client’s requests with its client-visible timeline. Use this alone, not with my_status, when they ask about one request; its card leads with the newest update.',
     audience: 'client',
     input: z.object({ request: requestRef }),
     run: (db, p, i) => getRequest(db, clientOnly(p), i.request),
