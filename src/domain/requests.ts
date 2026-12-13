@@ -566,13 +566,19 @@ export async function addUpdate(
   db: DbOrTx,
   p: Principal,
   ref: string,
-  input: { body: string; visibility?: 'internal' | 'client' },
+  input: { body: string; visibility?: 'internal' | 'client'; asksClient?: boolean },
   now = new Date(),
 ) {
   if (!input.body?.trim()) throw new DeskError('invalid', 'Update is empty')
   const { request: r, client } = await resolveRequest(db, p, ref)
   const fromClient = p.kind === 'client'
-  const visibility = fromClient ? 'client' : (input.visibility ?? 'internal')
+  // An update that asks the client to do something is for them, and puts the
+  // request on their to-do: it waits on them until they reply.
+  const asks = !fromClient && !!input.asksClient
+  const visibility = fromClient || asks ? 'client' : (input.visibility ?? 'internal')
+  if (asks && ['new', 'scoping', 'queued', 'active'].includes(r.status)) {
+    await setStatus(db, r.id, { status: 'waiting_on_client', position: null })
+  }
   const [row] = await db
     .insert(updates)
     .values({

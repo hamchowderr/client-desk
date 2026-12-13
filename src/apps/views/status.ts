@@ -52,6 +52,8 @@ export type Overview = {
   inReview: Item[]
   waitingOnClient: Item[]
   intake: Item[]
+  /** What the client has to do, each with its next step. */
+  todo?: Array<Item & { next: string }>
 }
 
 const opened = new Map<string, Req | 'loading'>()
@@ -116,6 +118,11 @@ function lane(title: string, items: Item[], opts: { admin: boolean; numbered?: b
 }
 
 function summary(o: Overview, admin: boolean) {
+  const todo = o.todo ?? []
+  if (!admin && todo.length) {
+    const ours = o.active.length + o.queue.length + o.intake.length + o.inReview.length + o.waitingOnClient.length - todo.length
+    return ours > 0 ? `${ours} other request${ours === 1 ? '' : 's'}: Chowderr is on ${ours === 1 ? 'it' : 'them'}.` : 'Nothing else open.'
+  }
   const parts = [
     o.waitingOnClient.length && `${o.waitingOnClient.length} waiting on ${admin ? 'them' : 'you'}`,
     o.active.length && `${o.active.length} in progress`,
@@ -155,7 +162,29 @@ export function renderStatus(o: Overview, opts: { admin: boolean }) {
       </div>`
     : ''
 
-  const waiting = o.waitingOnClient.length
+  const todo = o.todo ?? []
+  const todoList = todo.length
+    ? `<div class="callout todo" style="margin-top:12px">
+        <h3>${admin ? 'Their to-do' : 'Your to-do'} <span class="small muted">${todo.length}</span></h3>
+        ${todo
+          .map(
+            (i) => `<div class="spread" style="margin-top:10px;align-items:flex-start"><div class="grow"><div class="t">${esc(i.title)}</div><div class="small"><span class="rid">${esc(
+              i.id,
+            )}</span>${forText(i.for)}</div><div class="small" style="margin-top:4px">${esc(i.next)}</div></div>${
+              admin
+                ? ''
+                : i.status === 'in_review'
+                  ? `<button data-act="show" data-id="${esc(i.id)}">Review</button>`
+                  : `<button class="primary" data-act="answer" data-id="${esc(i.id)}">Answer</button>`
+            }</div>`,
+          )
+          .join('')}
+      </div>`
+    : ''
+
+  const waiting = todo.length
+    ? todoList
+    : o.waitingOnClient.length
     ? `<div class="callout" style="margin-top:12px">
         <h3>${admin ? 'Waiting on them' : 'Waiting on you'}</h3>
         ${o.waitingOnClient
@@ -177,6 +206,7 @@ export function renderStatus(o: Overview, opts: { admin: boolean }) {
       ${
         o.active.length || o.inReview.length
           ? `<div class="list" style="margin-top:8px">${[...o.inReview, ...o.active]
+              .filter((i) => !todo.some((t) => t.id === i.id))
               .slice(0, 3)
               .map((i) => item({ ...i }, { admin, expandable: false }))
               .join('')}</div>`

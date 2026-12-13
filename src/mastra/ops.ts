@@ -514,12 +514,16 @@ export const adminOps = [
   }),
   op({
     id: 'add_update',
-    description: 'Add a note to a request’s timeline. Internal by default; set visibility to client for something the client should see.',
+    description: 'Add a note to a request’s timeline. Internal by default; set visibility to client for something the client should see, and asksClient when it asks them to do something.',
     audience: 'admin',
     input: z.object({
       request: requestRef,
       body: z.string(),
       visibility: z.enum(['internal', 'client']).optional(),
+      asksClient: z
+        .boolean()
+        .optional()
+        .describe('True when the update asks the client to do something. It is shown to them and the request waits on them, on their to-do, until they reply.'),
     }),
     run: (db, p, { request, ...rest }) => addUpdate(db, p, request, rest),
     http: { method: 'POST', path: '/desk/requests/:request/updates' },
