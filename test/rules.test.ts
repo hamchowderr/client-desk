@@ -9,6 +9,7 @@ import {
   addUpdate,
   closeRequest,
   createRequest,
+  declineRequest,
   deliverRequest,
   getRequest,
   listRequests,
@@ -126,13 +127,33 @@ describe('intake and queue', () => {
     await expect(scopeRequest(db, OWNER, 'EA-001', { sizeDays: 8 })).rejects.toEqual(rule(/2 to 5 business days/))
   })
 
-  it('a delivered request still cannot be rescoped', async () => {
+  it('a delivered request can be renamed; it stays in review and the rename shows in its story', async () => {
     await seedClient(db)
     await createRequest(db, OWNER, { client: 'EA', title: 'A', ...scoped })
     await queueRequest(db, OWNER, 'EA-001')
     await startRequest(db, OWNER, 'EA-001')
     await deliverRequest(db, OWNER, 'EA-001', { note: 'Done' })
+    const r = await scopeRequest(db, OWNER, 'EA-001', { title: 'B' })
+    expect(r.title).toBe('B')
+    expect(r.status).toBe('in_review')
+    const story = (await getRequest(db, OWNER, 'EA-001')).timeline.map((t) => t.body)
+    expect(story).toContain('Updated title (was "A")')
+  })
+
+  it('done, declined and split requests still cannot be rescoped', async () => {
+    await seedClient(db)
+    await createRequest(db, OWNER, { client: 'EA', title: 'A', ...scoped })
+    await closeRequest(db, OWNER, 'EA-001')
     await expect(scopeRequest(db, OWNER, 'EA-001', { title: 'B' })).rejects.toThrow(/rescope/)
+    await createRequest(db, OWNER, { client: 'EA', title: 'C', ...scoped })
+    await declineRequest(db, OWNER, 'EA-002', 'Out of scope')
+    await expect(scopeRequest(db, OWNER, 'EA-002', { title: 'D' })).rejects.toThrow(/rescope/)
+    await createRequest(db, OWNER, { client: 'EA', title: 'E', ...scoped })
+    await splitRequest(db, OWNER, 'EA-003', [
+      { title: 'E1', sizeDays: 2 },
+      { title: 'E2', sizeDays: 2 },
+    ])
+    await expect(scopeRequest(db, OWNER, 'EA-003', { title: 'F' })).rejects.toThrow(/rescope/)
   })
 
   it('needs an open retainer to take a request', async () => {
