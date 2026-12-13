@@ -440,7 +440,7 @@ export const adminOps = [
   op({
     id: 'deliver_request',
     description:
-      'Hand the result back to the client: posts a client-visible delivery note, frees the slot, and starts the next queued request unless startNext is false.',
+      'Hand the result back to the client from any open status (new, scoping, queued, active, waiting on client): posts a client-visible delivery note. Delivering an active request frees its slot and starts the next queued one unless startNext is false; from any other status nothing else starts.',
     audience: 'admin',
     input: z.object({
       request: requestRef,
@@ -453,7 +453,7 @@ export const adminOps = [
   }),
   op({
     id: 'close_request',
-    description: 'Mark a delivered request done.',
+    description: 'Mark a request done: delivered work the client accepted, or any open request that is finished.',
     audience: 'admin',
     input: z.object({ request: requestRef }),
     run: (db, p, i) => closeRequest(db, p, i.request),

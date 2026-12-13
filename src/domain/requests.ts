@@ -372,6 +372,8 @@ export async function startNext(db: Db, p: Principal, clientRef: string, now = n
 }
 
 /** Hand the result back. Frees the slot; optionally starts what's next. */
+const OPEN_STATUSES: RequestStatus[] = ['new', 'scoping', 'queued', 'active', 'waiting_on_client']
+
 export async function deliverRequest(
   db: Db,
   p: Principal,
@@ -381,16 +383,19 @@ export async function deliverRequest(
 ) {
   requireAdmin(p)
   const { request: r, client } = await resolveRequest(db, p, ref)
-  assertStatus(r, ['active'], 'deliver')
+  // The owner can hand back finished work from any open status; only an active request frees a slot.
+  assertStatus(r, OPEN_STATUSES, 'deliver')
+  const wasActive = r.status === 'active'
   const row = await setStatus(db, r.id, {
     status: 'in_review',
+    position: null,
     deliveredAt: now,
     deliverableUrl: input.deliverableUrl ?? r.deliverableUrl,
   })
   await log(db, p, r.id, input.deliverableUrl ? `${input.note}\n${input.deliverableUrl}` : input.note, {
     kind: 'deliverable',
   })
-  const started = input.startNext === false ? [] : await startNext(db, p, client.id, now)
+  const started = (input.startNext ?? wasActive) ? await startNext(db, p, client.id, now) : []
   return { delivered: presentRequest(client, row), started }
 }
 
@@ -398,7 +403,8 @@ export async function deliverRequest(
 export async function closeRequest(db: DbOrTx, p: Principal, ref: string, now = new Date()) {
   requireAdmin(p)
   const { request: r, client } = await resolveRequest(db, p, ref)
-  assertStatus(r, ['in_review', 'active'], 'close')
+  // The owner decides when work is finished, whatever status it is in.
+  assertStatus(r, [...OPEN_STATUSES, 'in_review'], 'close')
   const row = await setStatus(db, r.id, { status: 'done', closedAt: now, position: null })
   await log(db, p, r.id, 'Done')
   return presentRequest(client, row)
