@@ -239,15 +239,16 @@ export async function scopeRequest(
   assertType(patch.type)
   assertSize(patch.sizeDays)
   const { request: r, client } = await resolveRequest(db, p, ref)
-  assertStatus(r, ['new', 'scoping', 'queued', 'active', 'waiting_on_client'], 'rescope')
+  // Delivered work can still be corrected; finished history (done, declined, split) cannot.
+  assertStatus(r, [...OPEN_STATUSES, 'in_review'], 'rescope')
   const { for: forText, ...rest } = patch
   const row = await setStatus(db, r.id, {
     ...rest,
     ...(forText?.trim() ? await resolveFor(db, client, forText) : {}),
     status: r.status === 'new' ? 'scoping' : r.status,
   })
-  // Work has started, so an edit to an active request goes in its story.
-  if (r.status === 'active') {
+  // Work has started, so an edit to active or delivered work goes in its story.
+  if (r.status === 'active' || r.status === 'in_review') {
     const changed = (Object.keys(rest) as (keyof typeof rest)[]).filter((k) => rest[k] !== undefined && rest[k] !== r[k])
     if (forText?.trim() && row.forName !== r.forName) changed.push('for' as keyof typeof rest)
     if (changed.length) {
