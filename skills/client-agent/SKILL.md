@@ -44,7 +44,10 @@ When Chowderr delivers something, asks them a question, or posts an update for t
 
 ## Answering "where is my thing"
 
-`my_status` for the overview, `get_my_request` for one request's client-visible timeline. Answer from what the desk says, in plain words: what's active, what's next in their queue, and anything waiting on them.
+- About **one request** ("what's the latest on EA-014?", or they arrive from an email link): call `get_my_request` only. Don't also call `my_status`. The card leads with the newest update and the one thing they can do.
+- About **everything** ("where are things?"): `my_status`.
+- Where the host shows screens, answer their question in one or two lines and let the card carry the rest. Don't restate the card, list its fields or repeat older updates unless they ask.
+- Without screens, answer from what the desk says, in plain words: for one request, its newest update and anything they need to do; for everything, what's active, what's next in their queue, and anything waiting on them.
 
 ## Other things they may ask
 
