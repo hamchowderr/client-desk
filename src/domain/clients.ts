@@ -94,6 +94,7 @@ export async function addChannel(
   input: { kind: ChannelKind; externalId: string },
 ) {
   requireAdmin(p)
+  if (input.kind === 'agent') checkAgentAddress(input.externalId)
   const client = await resolveClient(db, p, clientRef)
   const [row] = await db
     .insert(channels)
@@ -101,6 +102,34 @@ export async function addChannel(
     .onConflictDoNothing()
     .returning()
   if (!row) throw new DeskError('conflict', `That ${input.kind} channel is already linked to a client`)
+  return row
+}
+
+/** An agent address must be HTTPS: notices carry client work and a signed token. */
+function checkAgentAddress(address: string) {
+  let url: URL
+  try {
+    url = new URL(address)
+  } catch {
+    throw new DeskError('invalid', 'An agent address must be a full https:// URL')
+  }
+  if (url.protocol !== 'https:') throw new DeskError('invalid', 'An agent address must use https://')
+}
+
+/** Remove a client's channel link. */
+export async function removeChannel(
+  db: DbOrTx,
+  p: Principal,
+  clientRef: string,
+  input: { kind: ChannelKind; externalId: string },
+) {
+  requireAdmin(p)
+  const client = await resolveClient(db, p, clientRef)
+  const [row] = await db
+    .delete(channels)
+    .where(and(eq(channels.clientId, client.id), eq(channels.kind, input.kind), eq(channels.externalId, input.externalId)))
+    .returning()
+  if (!row) throw notFound(`That ${input.kind} channel on ${client.code}`)
   return row
 }
 

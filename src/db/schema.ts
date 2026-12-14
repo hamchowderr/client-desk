@@ -36,7 +36,7 @@ export type RequestStatus = (typeof REQUEST_STATUSES)[number]
 export const RETAINER_STATUSES = ['onboarding', 'active', 'cancelling', 'ended'] as const
 export type RetainerStatus = (typeof RETAINER_STATUSES)[number]
 
-export const CHANNEL_KINDS = ['telegram', 'slack', 'portal', 'email'] as const
+export const CHANNEL_KINDS = ['telegram', 'slack', 'portal', 'email', 'agent'] as const
 export type ChannelKind = (typeof CHANNEL_KINDS)[number]
 
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
