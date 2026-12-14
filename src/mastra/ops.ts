@@ -3,6 +3,7 @@ import type { Db } from '../db/client'
 import { CHANNEL_KINDS, REQUEST_STATUSES, REQUEST_TYPES } from '../db/schema'
 import {
   addChannel,
+  removeChannel,
   addContact,
   createClient,
   resolveClient,
@@ -178,11 +179,20 @@ export const adminOps = [
   }),
   op({
     id: 'link_channel',
-    description: "Link a client's channel (Telegram chat id, Slack channel id, email address, portal slug) so their agent knows who is talking.",
+    description:
+      "Link a client's channel (Telegram chat id, Slack channel id, email address, portal slug) so their agent knows who is talking, or kind agent with the client agent's https:// notice address, so Desk updates go to that agent instead of the Desk bots.",
     audience: 'admin',
     input: z.object({ client: clientRef, kind: z.enum(CHANNEL_KINDS), externalId: z.string() }),
     run: (db, p, { client, ...rest }) => addChannel(db, p, client, rest),
     http: { method: 'POST', path: '/desk/clients/:client/channels' },
+  }),
+  op({
+    id: 'unlink_channel',
+    description: "Remove one of a client's channel links (same kind and id as link_channel).",
+    audience: 'admin',
+    input: z.object({ client: clientRef, kind: z.enum(CHANNEL_KINDS), externalId: z.string() }),
+    run: (db, p, { client, ...rest }) => removeChannel(db, p, client, rest),
+    http: { method: 'POST', path: '/desk/clients/:client/channels/unlink' },
   }),
   op({
     id: 'new_client',

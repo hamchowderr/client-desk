@@ -14,6 +14,11 @@ const CONTEXT = {
   currentWay: 'Copied by hand',
 }
 
+const CTX = {
+  client: { code: 'EA', name: 'Example' },
+  notice: { kind: 'update' as const, request: 'EA-001', title: 'Lead form', body: 'x' },
+}
+
 function chat() {
   const sent: { to: string; text: string }[] = []
   const send = async (to: string, text: string) => void sent.push({ to, text })
@@ -90,8 +95,8 @@ describe('notices in linked channels', () => {
 
 async function seedClientId(db: Db) {
   const { clients } = await import('../src/db/schema')
-  const [row] = await db.select({ id: clients.id }).from(clients)
-  return { client: row.id }
+  const [row] = await db.select({ id: clients.id, code: clients.code, name: clients.name }).from(clients)
+  return { client: row }
 }
 
 describe('telegram sender', () => {
@@ -101,7 +106,7 @@ describe('telegram sender', () => {
       calls.push({ url, body: JSON.parse(String(init.body)) })
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     }) as unknown as typeof fetch
-    await telegramSender('TOKEN', fake)('-1001', 'hello')
+    await telegramSender('TOKEN', fake)('-1001', 'hello', CTX)
     expect(calls).toEqual([
       {
         url: 'https://api.telegram.org/botTOKEN/sendMessage',
@@ -113,12 +118,12 @@ describe('telegram sender', () => {
   it('throws when Telegram refuses the message', async () => {
     const fake = (async () =>
       new Response(JSON.stringify({ ok: false, description: 'Bad Request: chat not found' }), { status: 400 })) as unknown as typeof fetch
-    await expect(telegramSender('TOKEN', fake)('x', 'hi')).rejects.toThrow('chat not found')
+    await expect(telegramSender('TOKEN', fake)('x', 'hi', CTX)).rejects.toThrow('chat not found')
   })
 
-  it('no bot token means no Telegram sender', () => {
-    expect(channelSendersFromEnv({})).toEqual({})
-    expect(Object.keys(channelSendersFromEnv({ DESK_TELEGRAM_BOT_TOKEN: 't' }))).toEqual(['telegram'])
+  it('no bot token means no Telegram sender; agent links always have one', () => {
+    expect(Object.keys(channelSendersFromEnv({}))).toEqual(['agent'])
+    expect(Object.keys(channelSendersFromEnv({ DESK_TELEGRAM_BOT_TOKEN: 't' }))).toEqual(['agent', 'telegram'])
   })
 
   it('a delivery message carries the note and the link', () => {

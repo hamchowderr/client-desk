@@ -74,7 +74,7 @@ export async function notifyClient(
       email
         ? emailClient(db, crm, client.id, (first) => noticeEmail(full, first)).catch((e) => console.error('client email failed', e))
         : null,
-      postToChannels(db, client.id, full, senders),
+      postToChannels(db, client, full, senders),
     ])
   } catch (e) {
     console.error('client notice failed', e)

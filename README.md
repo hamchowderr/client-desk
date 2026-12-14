@@ -109,6 +109,14 @@ When Chowderr delivers a request, asks the client a question, or posts a client-
 
 The same notices are posted to every chat linked to the client (`link_channel`). Telegram is supported: set `DESK_TELEGRAM_BOT_TOKEN` to the Desk bot's token, add the bot to the client's group, and link the group's chat id. Internal notes are never posted, and a failed post never fails the desk action.
 
+A client that has its own agent can get the notices there instead: link `kind: agent` with the agent's `https://` address. The Desk then POSTs each notice as JSON (`client`, `notice`, `text`) to that address and stops posting to the client's chats itself. The request carries `Authorization: Bearer <token>`, a JWT the Desk signs with the keys published at `/auth/jwks`. The agent checks:
+
+- the signature against `https://desk.otakusolutions.io/auth/jwks`, with issuer `https://desk.otakusolutions.io/auth` and audience equal to its own address;
+- `body_sha256` equals the SHA-256 of the raw request body;
+- `jti` has not been seen before (tokens expire after 5 minutes, so remembering ids that long is enough).
+
+`unlink_channel` removes a link.
+
 ## Test
 
 ```sh
