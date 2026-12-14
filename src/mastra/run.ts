@@ -1,6 +1,7 @@
-import { crmFromEnv } from '../crm'
-import { getDb } from '../db/client'
+import { type CrmAdapter, crmFromEnv } from '../crm'
+import { type DbOrTx, getDb } from '../db/client'
 import { commitVersion, isDolt, isWriteConflict } from '../db/dolt'
+import { type ChannelSenders, channelSendersFromEnv, postToChannels } from '../domain/channelNotify'
 import { resolveClient } from '../domain/clients'
 import { syncClientToCrm } from '../domain/crm'
 import { clientEmailsOn, emailClient, emailPause, type Notice, noticeEmail } from '../domain/notify'
@@ -49,20 +50,34 @@ export async function notifyPause(
 /** Moves that need the client: something to review, a question, an update for them. */
 const NOTICE_OPS = new Set(['deliver_request', 'wait_on_client', 'add_update'])
 
-/** Best effort, after the change is saved: a mail outage never fails a desk action. */
-async function notifyClient(opId: string, input: Record<string, any>) {
-  const crm = crmFromEnv()
-  if (!crm || !clientEmailsOn()) return
+/**
+ * Best effort, after the change is saved: tell the client by email and in
+ * their linked chats. A mail or chat outage never fails a desk action.
+ */
+export async function notifyClient(
+  opId: string,
+  input: Record<string, any>,
+  deps: { db?: DbOrTx; crm?: CrmAdapter | null; senders?: ChannelSenders } = {},
+) {
+  const notice = noticeFor(opId, input)
+  if (!notice) return
+  const crm = deps.crm === undefined ? crmFromEnv() : deps.crm
+  const senders = deps.senders ?? channelSendersFromEnv()
+  const email = crm && clientEmailsOn()
+  if (!email && !Object.keys(senders).length) return
   try {
-    const notice = noticeFor(opId, input)
-    if (!notice) return
-    const db = getDb()
+    const db = deps.db ?? getDb()
     const { request, client } = await resolveRequest(db, OWNER, input.request)
     const full = { ...notice, request: formatRequestId(client.code, request.number), title: request.title } as Notice
     if (full.kind === 'review') full.deliverableUrl = request.deliverableUrl
-    await emailClient(db, crm, client.id, (first) => noticeEmail(full, first))
+    await Promise.all([
+      email
+        ? emailClient(db, crm, client.id, (first) => noticeEmail(full, first)).catch((e) => console.error('client email failed', e))
+        : null,
+      postToChannels(db, client.id, full, senders),
+    ])
   } catch (e) {
-    console.error('client email failed', e)
+    console.error('client notice failed', e)
   }
 }
 

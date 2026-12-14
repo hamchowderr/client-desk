@@ -107,6 +107,8 @@ In hosts that support MCP Apps (Claude on the web, desktop and phone), the desk'
 
 When Chowderr delivers a request, asks the client a question, or posts a client-visible update, the desk emails the client's owner (the contact with the `owner` role), through the hub's FluentCRM mailer (the same as sign-in codes). Each email has a link that opens Claude on that request. Set `DESK_CLIENT_EMAILS=off` to stop them; without `FLUENTCRM_AUTH` none are sent. A mail failure never fails the desk action.
 
+The same notices are posted to every chat linked to the client (`link_channel`). Telegram is supported: set `DESK_TELEGRAM_BOT_TOKEN` to the Desk bot's token, add the bot to the client's group, and link the group's chat id. Internal notes are never posted, and a failed post never fails the desk action.
+
 ## Test
 
 ```sh
