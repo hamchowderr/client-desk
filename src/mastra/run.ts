@@ -1,7 +1,7 @@
 import { type CrmAdapter, crmFromEnv } from '../crm'
 import { type DbOrTx, getDb } from '../db/client'
 import { commitVersion, isDolt, isWriteConflict } from '../db/dolt'
-import { type ChannelSenders, channelSendersFromEnv, postToChannels } from '../domain/channelNotify'
+import { type ChannelSenders, channelSendersFromEnv, postToChannels, recipientFor } from '../domain/channelNotify'
 import { resolveClient } from '../domain/clients'
 import { syncClientToCrm } from '../domain/crm'
 import { clientEmailsOn, emailClient, emailPause, type Notice, noticeEmail } from '../domain/notify'
@@ -70,11 +70,15 @@ export async function notifyClient(
     const { request, client } = await resolveRequest(db, OWNER, input.request)
     const full = { ...notice, request: formatRequestId(client.code, request.number), title: request.title } as Notice
     if (full.kind === 'review') full.deliverableUrl = request.deliverableUrl
+    const route = {
+      audience: input.notify === 'team' ? ('group' as const) : ('person' as const),
+      recipient: await recipientFor(db, client.id, request),
+    }
     await Promise.all([
       email
         ? emailClient(db, crm, client.id, (first) => noticeEmail(full, first)).catch((e) => console.error('client email failed', e))
         : null,
-      postToChannels(db, client, full, senders),
+      postToChannels(db, client, full, senders, route),
     ])
   } catch (e) {
     console.error('client notice failed', e)

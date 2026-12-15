@@ -17,6 +17,8 @@ const CONTEXT = {
 const CTX = {
   client: { code: 'EA', name: 'Example' },
   notice: { kind: 'update' as const, request: 'EA-001', title: 'Lead form', body: 'x' },
+  audience: 'group' as const,
+  recipient: null,
 }
 
 function chat() {
