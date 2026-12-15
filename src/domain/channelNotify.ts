@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import type { DbOrTx } from '../db/client'
-import { type ChannelKind, channels } from '../db/schema'
+import { type ChannelKind, channels, contacts } from '../db/schema'
 import type { Notice } from './notify'
 
 /**
@@ -10,7 +10,16 @@ import type { Notice } from './notify'
  * sender is skipped, so Slack, Discord and Teams plug in by adding theirs.
  * A client linked to its own agent gets notices only there.
  */
-export type NoticeContext = { client: { code: string; name: string }; notice: Notice }
+/**
+ * Who a notice is for. person: a direct message to the recipient (the request's
+ * person, or the client owner for team and customer requests); group: the
+ * linked group chat, naming the recipient. With no Telegram id on file a
+ * person notice falls back to the group.
+ */
+export type Audience = 'person' | 'group'
+export type Recipient = { name: string; telegramId: string | null }
+export type NoticeRoute = { audience: Audience; recipient: Recipient | null }
+export type NoticeContext = { client: { code: string; name: string }; notice: Notice } & NoticeRoute
 export type ChannelSender = (externalId: string, text: string, ctx: NoticeContext) => Promise<void>
 export type ChannelSenders = Partial<Record<ChannelKind, ChannelSender>>
 
@@ -33,13 +42,28 @@ export function noticeText(n: Notice): string {
   }
 }
 
-/** Telegram Bot API sendMessage; throws when Telegram refuses the message. */
+const escHtml = (s: string) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)
+
+/** The person, tagged: a Telegram mention when their id is known, else their name. */
+export function mentionHtml(r: Recipient) {
+  return r.telegramId ? `<a href="tg://user?id=${escHtml(r.telegramId)}">${escHtml(r.name)}</a>` : escHtml(r.name)
+}
+
+/**
+ * Telegram Bot API sendMessage; throws when Telegram refuses the message. A
+ * message to a group names the recipient first; a direct message is sent as is.
+ */
 export function telegramSender(token: string, fetchFn: typeof fetch = fetch): ChannelSender {
-  return async (chatId, text) => {
+  return async (chatId, text, ctx) => {
+    const direct = !!ctx.recipient?.telegramId && chatId === ctx.recipient.telegramId
+    const message =
+      !direct && ctx.recipient
+        ? { text: `${mentionHtml(ctx.recipient)}\n\n${escHtml(text)}`, parse_mode: 'HTML' }
+        : { text }
     const res = await fetchFn(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text, link_preview_options: { is_disabled: true } }),
+      body: JSON.stringify({ chat_id: chatId, ...message, link_preview_options: { is_disabled: true } }),
     })
     const body = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null
     if (!res.ok || !body?.ok) throw new Error(`Telegram sendMessage failed: ${res.status} ${body?.description ?? ''}`.trim())
@@ -59,8 +83,8 @@ export const bodyHash = (body: string) => createHash('sha256').update(body).dige
  * check it against the Desk's JWKS with no shared secret.
  */
 export function agentSender(sign: NoticeSigner, fetchFn: typeof fetch = fetch): ChannelSender {
-  return async (address, text, { client, notice }) => {
-    const body = JSON.stringify({ client, notice, text })
+  return async (address, text, { client, notice, audience, recipient }) => {
+    const body = JSON.stringify({ client, notice, text, audience, recipient })
     const now = Math.floor(Date.now() / 1000)
     const token = await sign({
       aud: address,
@@ -94,31 +118,55 @@ export function channelSendersFromEnv(env = process.env, sign: NoticeSigner = de
 }
 
 /**
- * Post a notice to every channel linked to the client. Best effort: a failed
- * post is logged and the others still go. Returns the channels posted to.
+ * Post a notice to the client's linked channels. An agent link gets the route
+ * and decides itself; a Telegram person notice goes once, straight to the
+ * recipient, instead of to the group. Best effort: a failed post is logged and
+ * the others still go. Returns where it was posted.
  */
 export async function postToChannels(
   db: DbOrTx,
   client: { id: string; code: string; name: string },
   notice: Notice,
   senders: ChannelSenders,
+  route: NoticeRoute = { audience: 'group', recipient: null },
 ) {
   if (!Object.keys(senders).length) return []
   const all = await db.select().from(channels).where(eq(channels.clientId, client.id))
   const toAgent = all.some((ch) => ch.kind === 'agent')
   const linked = toAgent ? all.filter((ch) => ch.kind === 'agent') : all
   const text = noticeText(notice)
-  const ctx: NoticeContext = { client: { code: client.code, name: client.name }, notice }
-  const posted: { kind: ChannelKind; externalId: string }[] = []
+  const ctx: NoticeContext = { client: { code: client.code, name: client.name }, notice, ...route }
+  const dm = route.audience === 'person' ? route.recipient?.telegramId : null
+  const targets: { kind: ChannelKind; externalId: string }[] = []
   for (const ch of linked) {
-    const send = senders[ch.kind]
+    const externalId = ch.kind === 'telegram' && dm ? dm : ch.externalId
+    if (!targets.some((t) => t.kind === ch.kind && t.externalId === externalId)) targets.push({ kind: ch.kind, externalId })
+  }
+  const posted: { kind: ChannelKind; externalId: string }[] = []
+  for (const t of targets) {
+    const send = senders[t.kind]
     if (!send) continue
     try {
-      await send(ch.externalId, text, ctx)
-      posted.push({ kind: ch.kind, externalId: ch.externalId })
+      await send(t.externalId, text, ctx)
+      posted.push(t)
     } catch (e) {
-      console.error(`channel notice failed (${ch.kind})`, e)
+      console.error(`channel notice failed (${t.kind})`, e)
     }
   }
   return posted
+}
+
+/**
+ * The person a request's notices are for: the team member it names, else the
+ * client owner (requests for the whole team or for one of the client's customers).
+ */
+export async function recipientFor(
+  db: DbOrTx,
+  clientId: string,
+  request: { forKind: 'customer' | 'team' | null; forId: string | null },
+): Promise<Recipient | null> {
+  const people = await db.select().from(contacts).where(eq(contacts.clientId, clientId))
+  const named = request.forKind === 'team' && request.forId ? people.find((c) => c.id === request.forId) : undefined
+  const who = named ?? people.find((c) => c.role === 'owner')
+  return who ? { name: who.name, telegramId: who.telegramId ?? null } : null
 }

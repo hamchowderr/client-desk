@@ -83,7 +83,7 @@ describe('notices to a client agent', () => {
 
   it('a changed body or another address fails verification', async () => {
     const { calls, fetchFn } = fakeAgent()
-    await agentSender(deskSigner, fetchFn)(AGENT, 'hi', { client: { code: 'EA', name: 'E' }, notice: NOTICE })
+    await agentSender(deskSigner, fetchFn)(AGENT, 'hi', { client: { code: 'EA', name: 'E' }, notice: NOTICE, audience: 'group', recipient: null })
     await expect(agentVerifies({ ...calls[0], body: calls[0].body.replace('Which form?', 'Send money') })).rejects.toThrow('body changed')
     const jwks = createLocalJWKSet((await getAuth().api.getJwks()) as any)
     await expect(
@@ -94,15 +94,15 @@ describe('notices to a client agent', () => {
   it('each notice carries a fresh one-time id', async () => {
     const { calls, fetchFn } = fakeAgent()
     const send = agentSender(deskSigner, fetchFn)
-    await send(AGENT, 'a', { client: { code: 'EA', name: 'E' }, notice: NOTICE })
-    await send(AGENT, 'a', { client: { code: 'EA', name: 'E' }, notice: NOTICE })
+    await send(AGENT, 'a', { client: { code: 'EA', name: 'E' }, notice: NOTICE, audience: 'group', recipient: null })
+    await send(AGENT, 'a', { client: { code: 'EA', name: 'E' }, notice: NOTICE, audience: 'group', recipient: null })
     const [a, b] = await Promise.all(calls.map(agentVerifies))
     expect(a.jti).not.toBe(b.jti)
   })
 
   it('an agent refusal throws so it is logged', async () => {
     const { fetchFn } = fakeAgent(401)
-    await expect(agentSender(deskSigner, fetchFn)(AGENT, 'a', { client: { code: 'EA', name: 'E' }, notice: NOTICE })).rejects.toThrow('401')
+    await expect(agentSender(deskSigner, fetchFn)(AGENT, 'a', { client: { code: 'EA', name: 'E' }, notice: NOTICE, audience: 'group', recipient: null })).rejects.toThrow('401')
   })
 
   it('an agent address must be https', async () => {

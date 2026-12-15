@@ -51,7 +51,7 @@ export async function testDb(): Promise<Db> {
 /** A client on an active retainer, charged on the 15th. */
 export async function seedClient(
   db: Db,
-  opts: { code?: string; timezone?: string; activeLimit?: number; kickoffDone?: boolean; nextChargeAt?: Date } = {},
+  opts: { code?: string; timezone?: string; activeLimit?: number; kickoffDone?: boolean; nextChargeAt?: Date; startedAt?: Date } = {},
 ) {
   const client = await createClient(db, OWNER, {
     code: opts.code ?? 'EA',
@@ -64,6 +64,7 @@ export async function seedClient(
     activeLimit: opts.activeLimit ?? 1,
     nextChargeAt: opts.nextChargeAt ?? new Date('2026-11-15T12:00:00Z'),
     kickoffDone: opts.kickoffDone ?? true,
+    ...(opts.startedAt ? { startedAt: opts.startedAt } : {}),
   })
   const asClient: Principal = { kind: 'client', clientId: client.id, label: 'ea-agent' }
   return { client, retainer, asClient }

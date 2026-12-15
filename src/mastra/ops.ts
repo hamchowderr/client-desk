@@ -5,6 +5,7 @@ import {
   addChannel,
   removeChannel,
   addContact,
+  updateContact,
   createClient,
   resolveClient,
   getClientOverview,
@@ -73,6 +74,12 @@ const op = <I extends z.ZodTypeAny>(o: Op<I>) => o
 
 const clientRef = z.string().describe('Client code like EA, or the client id')
 const requestRef = z.string().describe('Request id like EA-012')
+const notifyInput = z
+  .enum(['person', 'team'])
+  .optional()
+  .describe(
+    "Who the client-side notice goes to. person (default): a direct message to the request's person, or the client owner when the request is for the whole team or a customer. team: the client's group chat, naming the person.",
+  )
 const requestType = z.enum(REQUEST_TYPES).describe('build, fix, decision or working_session')
 const size = z.number().int().min(2).max(5).describe('Business days, 2 to 5')
 const month = z.string().regex(/^\d{4}-\d{2}$/).describe('Calendar month, e.g. 2026-12')
@@ -153,6 +160,22 @@ export const adminOps = [
     }),
     run: (db, p, { client, ...rest }) => addContact(db, p, client, rest),
     http: { method: 'POST', path: '/desk/clients/:client/contacts' },
+  }),
+  op({
+    id: 'update_contact',
+    description: "Change a person on the client's side, found by name: email, role, or their Telegram or Slack id (notices go to them directly).",
+    audience: 'admin',
+    input: z.object({
+      client: clientRef,
+      contact: z.string().describe('Their name as on the client, or the contact id'),
+      name: z.string().optional(),
+      email: z.string().optional(),
+      role: z.enum(['owner', 'member']).optional(),
+      telegramId: z.string().optional().describe('Numeric Telegram user id'),
+      slackId: z.string().optional(),
+    }),
+    run: (db, p, { client, contact, ...rest }) => updateContact(db, p, client, contact, rest),
+    http: { method: 'PATCH', path: '/desk/clients/:client/contacts/:contact' },
   }),
   op({
     id: 'add_customer',
@@ -457,8 +480,9 @@ export const adminOps = [
       note: z.string().describe('What was delivered, in words the client will read'),
       deliverableUrl: z.string().optional(),
       startNext: z.boolean().optional(),
+      notify: notifyInput,
     }),
-    run: (db, p, { request, ...rest }) => deliverRequest(db, p, request, rest),
+    run: (db, p, { request, notify: _notify, ...rest }) => deliverRequest(db, p, request, rest),
     http: { method: 'POST', path: '/desk/requests/:request/deliver' },
   }),
   op({
@@ -481,7 +505,7 @@ export const adminOps = [
     id: 'wait_on_client',
     description: 'Blocked on the client. Records the question and frees the active slot.',
     audience: 'admin',
-    input: z.object({ request: requestRef, question: z.string() }),
+    input: z.object({ request: requestRef, question: z.string(), notify: notifyInput }),
     run: (db, p, i) => waitOnClient(db, p, i.request, i.question),
     http: { method: 'POST', path: '/desk/requests/:request/wait' },
   }),
@@ -534,8 +558,9 @@ export const adminOps = [
         .boolean()
         .optional()
         .describe('True when the update asks the client to do something. It is shown to them and the request waits on them, on their to-do, until they reply.'),
+      notify: notifyInput,
     }),
-    run: (db, p, { request, ...rest }) => addUpdate(db, p, request, rest),
+    run: (db, p, { request, notify: _notify, ...rest }) => addUpdate(db, p, request, rest),
     http: { method: 'POST', path: '/desk/requests/:request/updates' },
   }),
   op({

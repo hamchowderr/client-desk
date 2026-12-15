@@ -87,6 +87,24 @@ export async function addContact(
   return row
 }
 
+/** Change a person on the client's side, found by name or id; only the fields given change. */
+export async function updateContact(
+  db: DbOrTx,
+  p: Principal,
+  clientRef: string,
+  contactRef: string,
+  patch: { name?: string; email?: string; role?: 'owner' | 'member'; telegramId?: string; slackId?: string },
+) {
+  requireAdmin(p)
+  const client = await resolveClient(db, p, clientRef)
+  const all = await db.select().from(contacts).where(eq(contacts.clientId, client.id))
+  const ref = contactRef.trim().toLowerCase()
+  const found = all.filter((c) => c.id === contactRef || c.name.toLowerCase() === ref)
+  if (found.length !== 1) throw notFound(`contact "${contactRef}" at ${client.code}`)
+  const [row] = await db.update(contacts).set(patch).where(eq(contacts.id, found[0].id)).returning()
+  return row
+}
+
 export async function addChannel(
   db: DbOrTx,
   p: Principal,
