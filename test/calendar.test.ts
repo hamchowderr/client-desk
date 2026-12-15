@@ -16,7 +16,7 @@ const context = { trigger: 'A new lead', result: 'Lead in the CRM', systems: 'Hi
 
 describe('calendar', () => {
   it("shows a month's requests, replies due and charges, and what's coming up", async () => {
-    const { asClient } = await seedClient(db, { nextChargeAt: new Date('2026-12-15T12:00:00Z') })
+    const { asClient } = await seedClient(db, { nextChargeAt: new Date('2026-12-15T12:00:00Z'), startedAt: new Date('2026-11-15T12:00:00Z') })
     await createRequest(db, asClient, { client: 'EA', title: 'Fix the lead form', ...context, receivedAt: new Date('2026-12-02T15:00:00Z') })
 
     const now = new Date('2026-12-02T16:00:00Z')
