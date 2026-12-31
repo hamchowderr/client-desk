@@ -166,6 +166,10 @@ export const requests = desk.table(
     holdReason: text('hold_reason'),
     /** YYYY-MM-DD in the client's time zone. A reminder only; nothing resumes by itself. */
     checkAgainOn: text('check_again_on'),
+    /** The paused customer that put it on hold; empty when it was held by itself. */
+    heldByCustomer: uuid('held_by_customer'),
+    /** Its place in the queue then, so a customer's requests come back in order. */
+    heldPosition: integer('held_position'),
     /** Order in the client's queue; lower runs first. Only set while queued. */
     position: integer('position'),
     sizeDays: integer('size_days'),
@@ -202,6 +206,10 @@ export const customers = desk.table(
     lastName: text('last_name'),
     company: text('company'),
     notes: text('notes'),
+    /** Set while all work for this customer is paused. Why and when to look again are internal. */
+    pausedAt: timestamp('paused_at', { withTimezone: true }),
+    pauseReason: text('pause_reason'),
+    checkAgainOn: text('check_again_on'),
     createdAt: createdAt(),
   },
   (t) => [index('customers_client_idx').on(t.clientId)],

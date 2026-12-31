@@ -90,6 +90,7 @@ export async function digest(db: DbOrTx, p: Principal, now = new Date()) {
           reason: r.holdReason,
           since: r.heldAt,
           checkAgainOn: r.checkAgainOn,
+          withCustomer: !!r.heldByCustomer,
           checkNow: !!r.checkAgainOn && r.checkAgainOn <= dayIn(now, client.timezone),
         })),
     })

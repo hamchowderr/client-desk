@@ -207,7 +207,7 @@ export async function getClientOverview(db: DbOrTx, p: Principal, ref: string, n
     waitingOnClient: open.filter((r) => r.status === 'waiting_on_client').map(summarize),
     onHold: open
       .filter((r) => r.status === 'on_hold')
-      .map((r) => ({ ...summarize(r), ...(p.kind === 'admin' ? { reason: r.holdReason, checkAgainOn: r.checkAgainOn } : {}) })),
+      .map((r) => ({ ...summarize(r), ...(p.kind === 'admin' ? { reason: r.holdReason, checkAgainOn: r.checkAgainOn, withCustomer: !!r.heldByCustomer } : {}) })),
     todo,
     intake: open.filter((r) => r.status === 'new' || r.status === 'scoping').map(summarize),
     ...(p.kind === 'admin' ? { contacts: contactRows } : {}),

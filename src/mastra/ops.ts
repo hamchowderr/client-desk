@@ -15,6 +15,7 @@ import {
 import { billingHistory, linkBilling } from '../domain/billing'
 import { calendar } from '../domain/calendar'
 import { addCustomer, whoFor } from '../domain/customers'
+import { pauseCustomer, resumeCustomer } from '../domain/customerPauses'
 import { crmFromEnv } from '../crm'
 import { syncCrm } from '../domain/crm'
 import { digest } from '../domain/digest'
@@ -193,6 +194,33 @@ export const adminOps = [
     }),
     run: (db, p, { client, ...rest }) => addCustomer(db, p, client, rest),
     http: { method: 'POST', path: '/desk/clients/:client/customers' },
+  }),
+  op({
+    id: 'pause_customer',
+    description:
+      "Stop all work for one of a client's customers: every open request for them goes on hold, and new ones do too. The client sees \"On hold\" on those requests; the reason stays internal and no message goes out. To stop one request use hold_request; to pause the whole client for a month use pause_month.",
+    audience: 'admin',
+    input: z.object({
+      client: clientRef,
+      customer: z.string().describe("One of the client's customers, e.g. Riley or The Tax Office"),
+      reason: z.string().describe('Why, for Chowderr only. The client never sees it.'),
+      checkAgainOn: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional()
+        .describe('Date to look at it again, e.g. 2027-01-15. The digest shows it that day; nothing resumes by itself.'),
+    }),
+    run: (db, p, { client, customer, ...rest }) => pauseCustomer(db, p, client, customer, rest),
+    http: { method: 'POST', path: '/desk/clients/:client/customers/pause' },
+  }),
+  op({
+    id: 'resume_customer',
+    description:
+      "Start a paused customer's work again: the requests their pause held go back where they were. Requests put on hold by themselves stay on hold.",
+    audience: 'admin',
+    input: z.object({ client: clientRef, customer: z.string().describe('The paused customer') }),
+    run: (db, p, i) => resumeCustomer(db, p, i.client, i.customer),
+    http: { method: 'POST', path: '/desk/clients/:client/customers/resume' },
   }),
   op({
     id: 'who_for',
