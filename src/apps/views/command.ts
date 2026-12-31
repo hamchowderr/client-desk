@@ -26,6 +26,7 @@ import {
 type Item = { id: string; title: string; for?: string | null; type: string | null; sizeDays: number | null; startedAt?: string | null }
 export type Board = {
   at: string
+  checkAgain?: Array<{ id: string; client: string; title: string; for?: string | null; reason: string | null; checkAgainOn: string | null }>
   repliesDue: Array<{ id: string; client: string; title: string; for?: string | null; dueAt: string; overdue: boolean }>
   counts: { overdueReplies: number; repliesDueToday: number; active: number; queued: number; waitingOnClients: number }
   clients: Array<{
@@ -37,6 +38,7 @@ export type Board = {
     intake: Item[]
     inReview: Item[]
     waitingOnClient: Item[]
+    onHold?: Array<Item & { reason?: string | null; checkAgainOn?: string | null }>
   }>
 }
 
@@ -62,6 +64,21 @@ function replies(b: Board, limit: number) {
   }`
 }
 
+/** Held work whose check-again date has come. */
+function checkAgain(b: Board) {
+  if (!b.checkAgain?.length) return ''
+  return `<div style="margin-top:12px"><div class="eyebrow">On hold: check again</div><div class="list">${b.checkAgain
+    .map(
+      (r) => `<div class="item">
+        <div class="grow"><div class="t">${esc(r.title)}</div><div class="small muted"><span class="rid">${esc(r.id)}</span> · ${esc(r.client)}${forText(r.for)}${
+          r.reason ? ` · ${esc(r.reason)}` : ''
+        }</div></div>
+        <button class="small" data-act="resume" data-id="${esc(r.id)}">Resume</button>
+      </div>`,
+    )
+    .join('')}</div></div>`
+}
+
 function row(i: Item, actions: string, n?: number) {
   const meta = [i.type ? typeLabel[i.type] : null, i.sizeDays ? `${i.sizeDays}d` : null].filter(Boolean).join(' · ')
   return `<div class="item">
@@ -81,7 +98,7 @@ function client(c: Board['clients'][number]) {
           .join('')}</div></div>`
       : ''
   const free = c.retainer.activeLimit - c.active.length
-  const empty = !c.active.length && !c.queued.length && !c.intake.length && !c.inReview.length && !c.waitingOnClient.length
+  const empty = !c.active.length && !c.queued.length && !c.intake.length && !c.inReview.length && !c.waitingOnClient.length && !c.onHold?.length
   return `<section class="card">
     <div class="spread"><h2>${esc(c.name)}</h2>${
       c.retainer.status === 'active' ? pill('Active', 'ok') : c.retainer.status === 'paused' ? pill('Paused', 'warn') : pill(c.retainer.status, 'bad')
@@ -104,6 +121,7 @@ function client(c: Board['clients'][number]) {
         } aria-label="Move down">${icons.down}</button>`,
       true,
     )}
+    ${lane('On hold', c.onHold ?? [], (i) => `<button class="small" data-act="resume" data-id="${esc(i.id)}">Resume</button>`)}
     ${empty ? '<p class="small muted" style="margin-top:10px">Nothing open.</p>' : ''}
     ${
       c.queued.length && free > 0
@@ -133,12 +151,12 @@ export function renderCommand(b: Board) {
   </div>`
 
   if (!full) {
-    draw(`<div class="card appear">${head}${replies(b, 3)}${tiles}
+    draw(`<div class="card appear">${head}${replies(b, 3)}${checkAgain(b)}${tiles}
       <div class="actions">${canFullscreen() ? '<button class="primary" data-act="fullscreen">Open the command center</button>' : ''}</div>
     </div>${canFullscreen() ? '' : `<div class="lanes" style="margin-top:12px">${b.clients.map(client).join('')}</div>`}`)
   } else {
     draw(`<div class="stack appear">
-      <div class="card">${head}${replies(b, 50)}${tiles}</div>
+      <div class="card">${head}${replies(b, 50)}${checkAgain(b)}${tiles}</div>
       <div class="lanes${b.clients.length === 1 ? ' one' : ''}">${b.clients.map(client).join('')}</div>
     </div>`)
   }
@@ -162,6 +180,11 @@ export function renderCommand(b: Board) {
       close: async (el) => {
         await call('close_request', { request: el.dataset.id })
         tell(`On the command center, Chowderr marked ${el.dataset.id} done.`)
+        await refresh()
+      },
+      resume: async (el) => {
+        await call('resume_request', { request: el.dataset.id })
+        tell(`On the command center, Chowderr resumed ${el.dataset.id}.`)
         await refresh()
       },
       'start-next': async (el) => {

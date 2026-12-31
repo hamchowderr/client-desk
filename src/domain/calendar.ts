@@ -19,7 +19,7 @@ export type CalendarEvent = {
 /** How far ahead "coming up" looks, for scheduled tasks that ask what's next. */
 export const UPCOMING_DAYS = 14
 
-const OPEN = ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client'] as const
+const OPEN = ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client', 'on_hold'] as const
 
 /**
  * One month of dates across the desk: requests coming in, replies due, work

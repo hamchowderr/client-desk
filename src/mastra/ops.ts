@@ -32,10 +32,12 @@ import {
   declineRequest,
   deliverRequest,
   getRequest,
+  holdRequest,
   listRequests,
   queueRequest,
   reopenRequest,
   reorderQueue,
+  resumeRequest,
   scopeRequest,
   setRequestFor,
   splitRequest,
@@ -508,6 +510,37 @@ export const adminOps = [
     input: z.object({ request: requestRef, question: z.string(), notify: notifyInput }),
     run: (db, p, i) => waitOnClient(db, p, i.request, i.question),
     http: { method: 'POST', path: '/desk/requests/:request/wait' },
+  }),
+  op({
+    id: 'hold_request',
+    description:
+      "Put one request on hold: it leaves the queue, frees its slot and stops counting as waiting or overdue until it's resumed. The client sees \"On hold\"; the reason stays internal and no message goes out unless tellClient is set. On a request already on hold, changes the reason and date.",
+    audience: 'admin',
+    input: z.object({
+      request: requestRef,
+      reason: z.string().describe('Why, for Chowderr only. The client never sees it.'),
+      checkAgainOn: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional()
+        .describe('Date to look at it again, e.g. 2027-01-15. The digest shows it that day; nothing resumes by itself.'),
+      tellClient: z
+        .string()
+        .optional()
+        .describe('A message to send the client about the hold. Only when Chowderr asks for one.'),
+      notify: notifyInput,
+    }),
+    run: (db, p, { request, notify: _notify, ...rest }) => holdRequest(db, p, request, rest),
+    http: { method: 'POST', path: '/desk/requests/:request/hold' },
+  }),
+  op({
+    id: 'resume_request',
+    description:
+      'Take a request off hold, back to where it was. Queued work goes to the back of the queue; work that had started goes to the front.',
+    audience: 'admin',
+    input: z.object({ request: requestRef }),
+    run: (db, p, i) => resumeRequest(db, p, i.request),
+    http: { method: 'POST', path: '/desk/requests/:request/resume' },
   }),
   op({
     id: 'decline_request',

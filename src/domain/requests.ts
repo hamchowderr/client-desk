@@ -18,7 +18,7 @@ import { formatRequestId, isUuid, parseRequestId } from './refs'
 import { resolveClient } from './clients'
 import { presentFor, resolveFor } from './customers'
 import { isPausedAt, listPauses, loadOpenRetainer } from './retainers'
-import { replyDueAt } from './time'
+import { dayIn, isDay, replyDueAt } from './time'
 
 export const MIN_SIZE_DAYS = 2
 export const MAX_SIZE_DAYS = 5
@@ -76,6 +76,12 @@ export function presentRequest(client: Pick<Client, 'code'>, r: Request) {
   }
 }
 
+/** Why and since when a request is on hold. For the owner only. */
+export function holdOf(r: Request) {
+  if (r.status !== 'on_hold') return null
+  return { reason: r.holdReason, since: r.heldAt, checkAgainOn: r.checkAgainOn, from: r.heldFrom }
+}
+
 async function log(
   db: DbOrTx,
   p: Principal,
@@ -99,10 +105,12 @@ async function markResponded(db: DbOrTx, p: Principal, r: Request, now: Date) {
   }
 }
 
+const NOT_HELD = { heldFrom: null, heldAt: null, holdReason: null, checkAgainOn: null }
+
 async function setStatus(db: DbOrTx, id: string, patch: Partial<typeof requests.$inferInsert>) {
   const [row] = await db
     .update(requests)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...(patch.status && patch.status !== 'on_hold' ? NOT_HELD : {}), ...patch, updatedAt: new Date() })
     .where(eq(requests.id, id))
     .returning()
   return row
@@ -266,7 +274,7 @@ export async function scopeRequest(
  */
 export async function setRequestFor(db: DbOrTx, p: Principal, ref: string, text: string) {
   const { request: r, client } = await resolveRequest(db, p, ref)
-  assertStatus(r, ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client'], "change who it's for on")
+  assertStatus(r, ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client', 'on_hold'], "change who it's for on")
   const who = await resolveFor(db, client, text)
   const row = await setStatus(db, r.id, who)
   await log(db, p, r.id, `Now for ${who.forName}`)
@@ -373,7 +381,7 @@ export async function startNext(db: Db, p: Principal, clientRef: string, now = n
 }
 
 /** Hand the result back. Frees the slot; optionally starts what's next. */
-const OPEN_STATUSES: RequestStatus[] = ['new', 'scoping', 'queued', 'active', 'waiting_on_client']
+const OPEN_STATUSES: RequestStatus[] = ['new', 'scoping', 'queued', 'active', 'waiting_on_client', 'on_hold']
 
 export async function deliverRequest(
   db: Db,
@@ -436,10 +444,70 @@ export async function waitOnClient(db: DbOrTx, p: Principal, ref: string, questi
   return presentRequest(client, row)
 }
 
+/**
+ * Stop one request without finishing it. It leaves the queue, frees its slot
+ * and remembers where it was. The reason is internal; the client only sees that
+ * it's on hold, plus `tellClient` when the owner has something to say. Holding
+ * a request that is already on hold changes its reason and date.
+ */
+export async function holdRequest(
+  db: Db,
+  p: Principal,
+  ref: string,
+  input: { reason: string; checkAgainOn?: string | null; tellClient?: string },
+  now = new Date(),
+) {
+  requireAdmin(p)
+  const reason = input.reason?.trim()
+  if (!reason) throw new DeskError('invalid', 'Say why it goes on hold')
+  const day = input.checkAgainOn?.trim() || null
+  return db.transaction(async (tx) => {
+    const { request: r, client } = await resolveRequest(tx, p, ref)
+    assertStatus(r, [...OPEN_STATUSES, 'in_review'], 'hold')
+    if (day && !isDay(day)) throw new DeskError('invalid', 'The check-again date must be a real date, e.g. 2027-01-15')
+    if (day && day < dayIn(now, client.timezone)) throw new DeskError('invalid', 'The check-again date is in the past')
+    const already = r.status === 'on_hold'
+    const row = await setStatus(tx, r.id, {
+      status: 'on_hold',
+      position: null,
+      heldFrom: already ? r.heldFrom : r.status,
+      heldAt: already ? r.heldAt : now,
+      holdReason: reason,
+      checkAgainOn: day,
+    })
+    // The client sees it go on hold, so that answers any reply still owed.
+    await markResponded(tx, p, r, now)
+    if (!already) await log(tx, p, r.id, 'On hold')
+    await log(tx, p, r.id, `Hold reason: ${reason}${day ? `\nCheck again on ${day}` : ''}`, { kind: 'note', visibility: 'internal' })
+    if (input.tellClient?.trim()) await log(tx, p, r.id, input.tellClient.trim(), { kind: 'note' })
+    return { ...presentRequest(client, row), hold: holdOf(row) }
+  })
+}
+
+/**
+ * Take a request off hold, back to where it was. Queued work goes to the back of
+ * the queue; work that had started goes to the front, since its slot may be taken.
+ */
+export async function resumeRequest(db: Db, p: Principal, ref: string) {
+  requireAdmin(p)
+  return db.transaction(async (tx) => {
+    const { request: r, client } = await resolveRequest(tx, p, ref)
+    assertStatus(r, ['on_hold'], 'resume')
+    const from = r.heldFrom ?? 'scoping'
+    const status = from === 'active' ? 'queued' : from
+    const row = await setStatus(tx, r.id, {
+      status,
+      position: status === 'queued' ? await nextPosition(tx, client.id, from === 'active') : null,
+    })
+    await log(tx, p, r.id, status === 'queued' ? 'Off hold, back in the queue' : 'Off hold')
+    return presentRequest(client, row)
+  })
+}
+
 export async function declineRequest(db: DbOrTx, p: Principal, ref: string, reason: string, now = new Date()) {
   requireAdmin(p)
   const { request: r, client } = await resolveRequest(db, p, ref)
-  assertStatus(r, ['new', 'scoping', 'queued', 'waiting_on_client'], 'decline')
+  assertStatus(r, ['new', 'scoping', 'queued', 'waiting_on_client', 'on_hold'], 'decline')
   const row = await setStatus(db, r.id, { status: 'declined', position: null, closedAt: now })
   await markResponded(db, p, r, now)
   await log(db, p, r.id, `Declined: ${reason}`)
@@ -582,6 +650,9 @@ export async function addUpdate(
   // An update that asks the client to do something is for them, and puts the
   // request on their to-do: it waits on them until they reply.
   const asks = !fromClient && !!input.asksClient
+  if (asks && r.status === 'on_hold') {
+    throw new DeskError('conflict', "Can't ask the client for something on a request that is on hold. Resume it first.")
+  }
   const visibility = fromClient || asks ? 'client' : (input.visibility ?? 'internal')
   if (asks && ['new', 'scoping', 'queued', 'active'].includes(r.status)) {
     await setStatus(db, r.id, { status: 'waiting_on_client', position: null })
@@ -624,6 +695,7 @@ export async function getRequest(db: DbOrTx, p: Principal, ref: string) {
   return {
     ...presentRequest(client, r),
     client: client.code,
+    ...(p.kind === 'admin' && r.status === 'on_hold' ? { hold: holdOf(r) } : {}),
     timeline: timeline.map((u) => ({
       at: u.createdAt,
       author: u.author,
@@ -654,5 +726,9 @@ export async function listRequests(
     .where(conds.length ? and(...conds) : undefined)
     .orderBy(desc(requests.receivedAt))
     .limit(Math.min(filter.limit ?? 100, 500))
-  return rows.map((x) => ({ ...presentRequest(x.client, x.request), client: x.client.code }))
+  return rows.map((x) => ({
+    ...presentRequest(x.client, x.request),
+    client: x.client.code,
+    ...(p.kind === 'admin' && x.request.status === 'on_hold' ? { hold: holdOf(x.request) } : {}),
+  }))
 }

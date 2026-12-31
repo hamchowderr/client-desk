@@ -48,7 +48,7 @@ export async function notifyPause(
 }
 
 /** Moves that need the client: something to review, a question, an update for them. */
-const NOTICE_OPS = new Set(['deliver_request', 'wait_on_client', 'add_update'])
+const NOTICE_OPS = new Set(['deliver_request', 'wait_on_client', 'add_update', 'hold_request'])
 
 /**
  * Best effort, after the change is saved: tell the client by email and in
@@ -90,6 +90,7 @@ function noticeFor(opId: string, input: Record<string, any>) {
   if (opId === 'wait_on_client') return { kind: 'question' as const, question: String(input.question ?? '') }
   if (opId === 'add_update' && input.asksClient) return { kind: 'question' as const, question: String(input.body ?? '') }
   if (opId === 'add_update' && input.visibility === 'client') return { kind: 'update' as const, body: String(input.body ?? '') }
+  if (opId === 'hold_request' && input.tellClient?.trim()) return { kind: 'update' as const, body: String(input.tellClient) }
   return null
 }
 

@@ -28,6 +28,7 @@ export const REQUEST_STATUSES = [
   'in_review',
   'done',
   'waiting_on_client',
+  'on_hold',
   'declined',
   'split',
 ] as const
@@ -159,6 +160,12 @@ export const requests = desk.table(
     /** The name shown with the request, kept with it so lists need no joins. */
     forName: text('for_name'),
     status: text('status').$type<RequestStatus>().notNull().default('new'),
+    /** Only set while on hold: where it was, since when, why (internal), and when to look again. */
+    heldFrom: text('held_from').$type<RequestStatus>(),
+    heldAt: timestamp('held_at', { withTimezone: true }),
+    holdReason: text('hold_reason'),
+    /** YYYY-MM-DD in the client's time zone. A reminder only; nothing resumes by itself. */
+    checkAgainOn: text('check_again_on'),
     /** Order in the client's queue; lower runs first. Only set while queued. */
     position: integer('position'),
     sizeDays: integer('size_days'),

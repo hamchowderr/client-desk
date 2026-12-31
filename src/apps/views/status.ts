@@ -51,6 +51,7 @@ export type Overview = {
   queue: Item[]
   inReview: Item[]
   waitingOnClient: Item[]
+  onHold?: Item[]
   intake: Item[]
   /** What the client has to do, each with its next step. */
   todo?: Array<Item & { next: string }>
@@ -129,6 +130,7 @@ function summary(o: Overview, admin: boolean) {
     o.inReview.length && `${o.inReview.length} ready for review`,
     o.queue.length && `${o.queue.length} in the queue`,
     o.intake.length && `${o.intake.length} just received`,
+    o.onHold?.length && `${o.onHold.length} on hold`,
   ].filter(Boolean)
   return parts.length ? parts.join(' · ') : 'Nothing open right now.'
 }
@@ -237,6 +239,7 @@ export function renderStatus(o: Overview, opts: { admin: boolean }) {
         ${lane('Ready for review', o.inReview, { admin })}
         ${lane('Up next', o.queue, { admin, numbered: true, empty: 'The queue is empty.' })}
         ${lane('Just received', o.intake, { admin })}
+        ${lane('On hold', o.onHold ?? [], { admin })}
       </div>
     </div>`)
   }
