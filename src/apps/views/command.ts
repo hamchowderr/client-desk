@@ -26,7 +26,7 @@ import {
 type Item = { id: string; title: string; for?: string | null; type: string | null; sizeDays: number | null; startedAt?: string | null }
 export type Board = {
   at: string
-  checkAgain?: Array<{ id: string; client: string; title: string; for?: string | null; reason: string | null; checkAgainOn: string | null }>
+  checkAgain?: Array<{ id: string; client: string; title: string; for?: string | null; reason: string | null; checkAgainOn: string | null; withCustomer?: boolean }>
   repliesDue: Array<{ id: string; client: string; title: string; for?: string | null; dueAt: string; overdue: boolean }>
   counts: { overdueReplies: number; repliesDueToday: number; active: number; queued: number; waitingOnClients: number }
   clients: Array<{
@@ -38,7 +38,7 @@ export type Board = {
     intake: Item[]
     inReview: Item[]
     waitingOnClient: Item[]
-    onHold?: Array<Item & { reason?: string | null; checkAgainOn?: string | null }>
+    onHold?: Array<Item & { reason?: string | null; checkAgainOn?: string | null; withCustomer?: boolean }>
   }>
 }
 
@@ -64,6 +64,12 @@ function replies(b: Board, limit: number) {
   }`
 }
 
+/** Work held by a paused customer comes back with the customer, not one by one. */
+const resumeButton = (r: { id: string; for?: string | null; withCustomer?: boolean }) =>
+  r.withCustomer
+    ? `<button class="small" data-act="resume-customer" data-for="${esc(r.for ?? '')}">Resume customer</button>`
+    : `<button class="small" data-act="resume" data-id="${esc(r.id)}">Resume</button>`
+
 /** Held work whose check-again date has come. */
 function checkAgain(b: Board) {
   if (!b.checkAgain?.length) return ''
@@ -73,7 +79,7 @@ function checkAgain(b: Board) {
         <div class="grow"><div class="t">${esc(r.title)}</div><div class="small muted"><span class="rid">${esc(r.id)}</span> · ${esc(r.client)}${forText(r.for)}${
           r.reason ? ` · ${esc(r.reason)}` : ''
         }</div></div>
-        <button class="small" data-act="resume" data-id="${esc(r.id)}">Resume</button>
+        ${resumeButton(r)}
       </div>`,
     )
     .join('')}</div></div>`
@@ -121,7 +127,7 @@ function client(c: Board['clients'][number]) {
         } aria-label="Move down">${icons.down}</button>`,
       true,
     )}
-    ${lane('On hold', c.onHold ?? [], (i) => `<button class="small" data-act="resume" data-id="${esc(i.id)}">Resume</button>`)}
+    ${lane('On hold', c.onHold ?? [], resumeButton)}
     ${empty ? '<p class="small muted" style="margin-top:10px">Nothing open.</p>' : ''}
     ${
       c.queued.length && free > 0
@@ -182,6 +188,7 @@ export function renderCommand(b: Board) {
         tell(`On the command center, Chowderr marked ${el.dataset.id} done.`)
         await refresh()
       },
+      'resume-customer': (el) => say(`Resume all work for ${el.dataset.for}.`),
       resume: async (el) => {
         await call('resume_request', { request: el.dataset.id })
         tell(`On the command center, Chowderr resumed ${el.dataset.id}.`)

@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm'
+import { and, asc, eq, isNotNull } from 'drizzle-orm'
 import type { DbOrTx } from '../db/client'
 import { contacts, customers, type Client } from '../db/schema'
 import { DeskError } from './errors'
@@ -64,7 +64,8 @@ export async function whoFor(db: DbOrTx, p: Principal, clientRef: string) {
       lastName: c.lastName,
       company: c.company,
       label: label(c.firstName, c.lastName, c.company),
-      ...(p.kind === 'admin' ? { notes: c.notes } : {}),
+      paused: !!c.pausedAt,
+      ...(p.kind === 'admin' ? { notes: c.notes, pauseReason: c.pauseReason, checkAgainOn: c.checkAgainOn } : {}),
     })),
     team: [client.name, ...team.map((c) => label(c.name, null, teamCompany(client)))],
   }
@@ -111,6 +112,16 @@ export async function resolveFor(db: DbOrTx, client: Pick<Client, 'id' | 'name' 
     'invalid',
     `"${text}" isn't on ${client.name}'s list. Choices: ${options}. Chowderr can add someone new with add_customer.`,
   )
+}
+
+/** The customer a request is for, when their work is paused. */
+export async function pausedCustomer(db: DbOrTx, r: { forKind: string | null; forId: string | null }) {
+  if (r.forKind !== 'customer' || !r.forId) return null
+  const [row] = await db
+    .select()
+    .from(customers)
+    .where(and(eq(customers.id, r.forId), isNotNull(customers.pausedAt)))
+  return row ?? null
 }
 
 /** Who a request is for, as shown with it. */

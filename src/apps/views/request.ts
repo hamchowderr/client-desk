@@ -44,7 +44,7 @@ export type Req = {
   deliverableUrl?: string | null
   client?: string
   /** Only the owner gets this. */
-  hold?: { reason: string | null; since: string | null; checkAgainOn: string | null } | null
+  hold?: { reason: string | null; since: string | null; checkAgainOn: string | null; withCustomer?: boolean } | null
   timeline?: Array<{ at: string; author: string; kind: string; body: string; visibility?: string }>
 }
 
@@ -142,7 +142,8 @@ function adminActions(r: Req) {
     out.push(`<button data-act="ask">Ask the client</button>`)
   }
   if (r.status === 'in_review') out.push(`<button class="primary" data-act="close">Mark done</button>`)
-  if (r.status === 'on_hold') out.push(`<button class="primary" data-act="resume">Resume</button>`)
+  if (r.status === 'on_hold' && r.hold?.withCustomer) out.push(`<button class="primary" data-act="resume-customer">Resume the customer</button>`)
+  else if (r.status === 'on_hold') out.push(`<button class="primary" data-act="resume">Resume</button>`)
   if (out.length < 2) out.push(`<button data-act="note">Add a note</button>`)
   const holdable = !['on_hold', 'done', 'declined', 'split'].includes(r.status)
   return [...out.slice(0, 2), ...(holdable ? [`<button class="ghost" data-act="hold">Put on hold</button>`] : [])]
@@ -172,7 +173,7 @@ export function requestHtml(r: Req, opts: { admin: boolean; banner?: string; det
     ${r.status === 'active' ? progress(r.startedAt ?? null, r.sizeDays) : ''}
     ${
       admin && r.hold
-        ? `<div class="soft" style="margin-top:12px"><div class="eyebrow">On hold · Only you</div><div class="body">${esc(r.hold.reason ?? '')}</div>${
+        ? `<div class="soft" style="margin-top:12px"><div class="eyebrow">${r.hold.withCustomer ? 'Customer paused' : 'On hold'} · Only you</div><div class="body">${esc(r.hold.reason ?? '')}</div>${
             r.hold.checkAgainOn ? `<div class="small muted">Check again on ${esc(r.hold.checkAgainOn)}</div>` : ''
           }</div>`
         : ''
@@ -261,6 +262,7 @@ export function renderRequest(r: Req, opts: { admin: boolean; banner?: string })
       ask: () => say(`I need to ask the client something about ${r.id}.`),
       close: () => adminDo('close_request', 'Marked done'),
       hold: () => say(`Put ${r.id} on hold.`),
+      'resume-customer': () => say(`Resume all work for ${r.for?.name ?? 'this customer'}.`),
       resume: () => adminDo('resume_request', 'Resumed'),
       note: () => say(`Add a note to ${r.id}.`),
     },

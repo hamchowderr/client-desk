@@ -32,6 +32,10 @@ Use `new_client` with whatever Chowderr has said (name, contact, email, rate, fi
 
 `hold_request` stops one request without finishing it: it leaves the queue, frees its slot and isn't waiting or overdue. Give the reason and, if Chowderr names one, the date to check again. The client sees "On hold" but not the reason, and gets no message unless Chowderr asks for one (`tellClient`). `resume_request` puts it back: queued work at the back of the queue, started work at the front. Nothing resumes by itself.
 
+## Pausing one of a client's customers
+
+When a customer leaves or stops, `pause_customer` puts all their open requests on hold in one step, and new requests for them go straight on hold. `resume_customer` brings back what the pause held; requests held by themselves stay on hold. Pick the smallest stop that fits: one request (`hold_request`), one customer (`pause_customer`), the whole client for a month with billing (`pause_month`).
+
 ## Writing to a client
 
 Only client-visible updates reach them: `add_update` with `visibility: "client"`. When an update asks the client to do something (steps to follow, questions to answer, a decision), pass `asksClient: true` instead, or use `wait_on_client`: the request moves to waiting on them and onto their to-do with that update as its next step. Open it with the step itself ("Your next step: …"), because the to-do shows its first paragraph. Those, deliveries (`deliver_request`) and questions (`wait_on_client`) are also emailed to the client's people, so write them to be read on their own. Internal notes never leave the desk. Write in plain words, lead with what changed and what happens next, and never promise a date the queue doesn't support.
