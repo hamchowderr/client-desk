@@ -86,3 +86,20 @@ describe('client instructions', () => {
     expect(skills['client-agent']).toContain("Don't restate the card")
   })
 })
+
+describe('a request on hold', () => {
+  const held = { ...req, status: 'on_hold', hold: { reason: 'WHY-TEXT', since: null, checkAgainOn: '2027-01-15' } }
+  it('offers Resume and shows why to the owner only', () => {
+    const owner = requestHtml(held, { admin: true })
+    expect(owner).toContain('data-act="resume"')
+    expect(owner).toContain('WHY-TEXT')
+    expect(owner).not.toContain('data-act="hold"')
+    const client = requestHtml(held, { admin: false })
+    expect(client).toContain('On hold')
+    expect(client).not.toMatch(/WHY-TEXT|2027-01-15|data-act="resume"/)
+  })
+  it('lets the owner hold open work, not finished work', () => {
+    expect(requestHtml({ ...req, status: 'queued' }, { admin: true })).toContain('data-act="hold"')
+    expect(requestHtml({ ...req, status: 'done' }, { admin: true })).not.toContain('data-act="hold"')
+  })
+})

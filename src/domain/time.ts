@@ -21,6 +21,17 @@ export function replyDueAt(receivedAt: Date, timeZone: string): Date {
 }
 
 /** YYYY-MM for a month offset from a date (UTC). */
+/** Today's date as YYYY-MM-DD in a time zone. */
+export function dayIn(at: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)
+}
+
+/** Whether text is a real calendar date written YYYY-MM-DD. */
+export function isDay(text: string): boolean {
+  const at = new Date(`${text}T00:00:00Z`)
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(at.getTime()) && at.toISOString().startsWith(text)
+}
+
 export function monthKey(date: Date): string {
   return date.toISOString().slice(0, 7)
 }

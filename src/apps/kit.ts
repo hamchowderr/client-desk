@@ -167,6 +167,7 @@ export const statusLabel: Record<string, string> = {
   active: 'In progress',
   in_review: 'Ready for review',
   waiting_on_client: 'Waiting on you',
+  on_hold: 'On hold',
   done: 'Done',
   declined: 'Declined',
 }
@@ -178,6 +179,7 @@ export const statusTone: Record<string, string> = {
   active: 'ok',
   in_review: 'warn',
   waiting_on_client: 'warn',
+  on_hold: '',
   done: 'ok',
   declined: 'bad',
 }
@@ -195,7 +197,7 @@ const STAGES = [
 
 /** The request's journey as a row of segments, the current one lit. */
 export function stages(status: string) {
-  if (status === 'declined') return ''
+  if (status === 'declined' || status === 'on_hold') return ''
   const at = status === 'waiting_on_client' ? 'active' : status
   const idx = STAGES.findIndex(([s]) => s === at)
   return `<div class="stages" style="--n:${STAGES.length}" role="img" aria-label="Stage: ${esc(statusLabel[status] ?? status)}">${STAGES.map(

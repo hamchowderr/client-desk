@@ -49,6 +49,7 @@ When Chowderr delivers something, asks them a question, or posts an update for t
 - About **everything** ("where are things?"): `my_status`. Lead with their to-do, then what's in progress and what's next.
 - Where the host shows screens, answer their question in one or two lines and let the card carry the rest. Don't restate the card, list its fields or repeat older updates unless they ask.
 - Without screens, answer from what the desk says, in plain words: for one request, its newest update and anything they need to do; for everything, what's active, what's next in their queue, and anything waiting on them.
+- A request that is **on hold** is stopped for now and nothing is needed from them. The desk doesn't say why, so don't guess: offer to pass the question to Chowderr.
 
 ## Helping them do their part
 

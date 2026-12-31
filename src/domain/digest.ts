@@ -4,6 +4,7 @@ import { clients, requests, retainers } from '../db/schema'
 import { type Principal, requireAdmin } from './principal'
 import { formatRequestId } from './refs'
 import { describeRetainer } from './retainers'
+import { dayIn } from './time'
 
 /**
  * The morning view: replies owed, what's active per client, what waits on whom.
@@ -19,7 +20,7 @@ export async function digest(db: DbOrTx, p: Principal, now = new Date()) {
       and(
         isNotNull(requests.replyDueAt),
         isNull(requests.firstResponseAt),
-        inArray(requests.status, ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client']),
+        inArray(requests.status, ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client', 'on_hold']),
       ),
     )
     .orderBy(asc(requests.replyDueAt))
@@ -47,7 +48,7 @@ export async function digest(db: DbOrTx, p: Principal, now = new Date()) {
     .select({ request: requests, client: clients })
     .from(requests)
     .innerJoin(clients, eq(requests.clientId, clients.id))
-    .where(inArray(requests.status, ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client']))
+    .where(inArray(requests.status, ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client', 'on_hold']))
     .orderBy(asc(requests.position), asc(requests.receivedAt))
 
   // A request with a reply owed shows only under replies owed, not again in its client's intake.
@@ -78,18 +79,38 @@ export async function digest(db: DbOrTx, p: Principal, now = new Date()) {
       intake: [...pick('new', intake), ...pick('scoping', intake)],
       inReview: pick('in_review'),
       waitingOnClient: pick('waiting_on_client'),
+      onHold: mine
+        .filter((r) => r.status === 'on_hold')
+        .map((r) => ({
+          id: formatRequestId(client.code, r.number),
+          title: r.title,
+          for: r.forName,
+          type: r.type,
+          sizeDays: r.sizeDays,
+          reason: r.holdReason,
+          since: r.heldAt,
+          checkAgainOn: r.checkAgainOn,
+          checkNow: !!r.checkAgainOn && r.checkAgainOn <= dayIn(now, client.timezone),
+        })),
     })
   }
+
+  // Held work whose check-again date has come: a reminder, nothing restarts.
+  const checkAgain = boards.flatMap((b) =>
+    b.onHold.filter((r) => r.checkNow).map(({ checkNow: _checkNow, ...r }) => ({ ...r, client: b.name })),
+  )
 
   return {
     at: now,
     repliesDue,
+    checkAgain,
     counts: {
       overdueReplies: repliesDue.filter((r) => r.overdue).length,
       repliesDueToday: repliesDue.filter((r) => !r.overdue && r.dueAt! <= endOfToday).length,
       active: boards.reduce((n, b) => n + b.active.length, 0),
       queued: boards.reduce((n, b) => n + b.queued.length, 0),
       waitingOnClients: boards.reduce((n, b) => n + b.waitingOnClient.length, 0),
+      onHold: boards.reduce((n, b) => n + b.onHold.length, 0),
     },
     clients: boards,
   }

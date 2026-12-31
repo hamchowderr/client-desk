@@ -161,7 +161,7 @@ export async function findClientByChannel(db: DbOrTx, kind: ChannelKind, externa
   return row?.client ?? null
 }
 
-const OPEN_STATUSES = ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client'] as const
+const OPEN_STATUSES = ['new', 'scoping', 'queued', 'active', 'in_review', 'waiting_on_client', 'on_hold'] as const
 
 /** A client with its retainer, active work and queue: the answer to "where are we with X". */
 export async function getClientOverview(db: DbOrTx, p: Principal, ref: string, now = new Date()) {
@@ -205,6 +205,9 @@ export async function getClientOverview(db: DbOrTx, p: Principal, ref: string, n
     queue: open.filter((r) => r.status === 'queued').map(summarize),
     inReview: open.filter((r) => r.status === 'in_review').map(summarize),
     waitingOnClient: open.filter((r) => r.status === 'waiting_on_client').map(summarize),
+    onHold: open
+      .filter((r) => r.status === 'on_hold')
+      .map((r) => ({ ...summarize(r), ...(p.kind === 'admin' ? { reason: r.holdReason, checkAgainOn: r.checkAgainOn } : {}) })),
     todo,
     intake: open.filter((r) => r.status === 'new' || r.status === 'scoping').map(summarize),
     ...(p.kind === 'admin' ? { contacts: contactRows } : {}),
@@ -282,6 +285,7 @@ export async function listClients(db: DbOrTx, p: Principal, opts: { includePast?
       intake: count('new') + count('scoping'),
       inReview: count('in_review'),
       waitingOnClient: count('waiting_on_client'),
+      onHold: count('on_hold'),
     })
   }
   return out

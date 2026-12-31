@@ -12,6 +12,7 @@ Use `show_board` when the host can show it (Claude renders it as an interactive 
 1. **Replies overdue**, then **replies due today**. The Retainer page promises: sent before 10pm the client's time on a business day, the reply lands that day. Any client-visible move by Chowderr (scoping, queueing, a client-visible update) counts as the reply.
 2. Active work per client, and anything in review waiting on the client's OK.
 3. Requests waiting on a client, and what was asked.
+4. Held requests whose check-again date has come (`checkAgain`). Leave out other held work unless asked.
 
 Keep it to what changed or needs action. Don't list clients with nothing open unless asked.
 
@@ -26,6 +27,10 @@ Keep it to what changed or needs action. Don't list clients with nothing open un
 ## Adding a client
 
 Use `new_client` with whatever Chowderr has said (name, contact, email, rate, first charge date). It opens a form; Chowderr checks it and presses Create, which adds the client, their main contact, the retainer and the kickoff in one step. Don't call `create_client`, `add_contact` and `start_retainer` separately unless the form can't show.
+
+## Putting a request on hold
+
+`hold_request` stops one request without finishing it: it leaves the queue, frees its slot and isn't waiting or overdue. Give the reason and, if Chowderr names one, the date to check again. The client sees "On hold" but not the reason, and gets no message unless Chowderr asks for one (`tellClient`). `resume_request` puts it back: queued work at the back of the queue, started work at the front. Nothing resumes by itself.
 
 ## Writing to a client
 
